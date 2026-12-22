@@ -151,7 +151,7 @@ function placeholderValue(values, key) {
   return values[key]
 }
 
-function decodedRawBoundaries(raw, decoded) {
+function decodedRawBoundaries(raw, decoded, xml11) {
   const boundaries = new Array(decoded.length + 1).fill(-1)
   let rawIndex = 0
   let decodedIndex = 0
@@ -191,13 +191,23 @@ function decodedRawBoundaries(raw, decoded) {
     }
     if (code === 0x0d) {
       const nextCode = raw.charCodeAt(rawIndex + 1)
-      const rawLength = nextCode === 0x0a ? 2 : 1
+      const rawLength = nextCode === 0x0a || (xml11 && nextCode === 0x85) ? 2 : 1
       if (decodedIndex >= decoded.length || decoded[decodedIndex] !== "\n") {
         fail("line ending mapping mismatch")
       }
       boundaries[decodedIndex] = rawIndex
       decodedIndex += 1
       rawIndex += rawLength
+      boundaries[decodedIndex] = rawIndex
+      continue
+    }
+    if (xml11 && (code === 0x85 || code === 0x2028)) {
+      if (decodedIndex >= decoded.length || decoded[decodedIndex] !== "\n") {
+        fail("line ending mapping mismatch")
+      }
+      boundaries[decodedIndex] = rawIndex
+      decodedIndex += 1
+      rawIndex += 1
       boundaries[decodedIndex] = rawIndex
       continue
     }
@@ -215,10 +225,10 @@ function decodedRawBoundaries(raw, decoded) {
   return boundaries
 }
 
-function substituteTextNode(raw, decoded, values) {
+function substituteTextNode(raw, decoded, values, xml11) {
   const matches = Array.from(decoded.matchAll(/\{\{([A-Za-z][A-Za-z0-9_]{0,63})\}\}/g))
   if (matches.length === 0) return raw
-  const boundaries = decodedRawBoundaries(raw, decoded)
+  const boundaries = decodedRawBoundaries(raw, decoded, xml11)
   const parts = []
   let cursor = 0
   for (const match of matches) {
@@ -316,7 +326,11 @@ function validateSvg(svg, sizes, defaults, { checkPlaceholders, substitute = nul
   let elementCount = 0
   let attributeCount = 0
   let rootClosed = false
+  let xml11 = false
 
+  parser.on("xmldecl", (declaration) => {
+    xml11 = declaration.version !== "1.0"
+  })
   parser.on("error", (error) => fail(error.message))
   parser.on("doctype", () => fail("DOCTYPE is not allowed"))
   parser.on("comment", () => fail("comments are not allowed"))
@@ -409,7 +423,7 @@ function validateSvg(svg, sizes, defaults, { checkPlaceholders, substitute = nul
         replacements.push({
           start: lastMarkupEnd,
           end,
-          text: substituteTextNode(svg.slice(lastMarkupEnd, end), text, substitute)
+          text: substituteTextNode(svg.slice(lastMarkupEnd, end), text, substitute, xml11)
         })
       }
       return

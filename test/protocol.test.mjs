@@ -24,20 +24,21 @@ function escapeXml(value) {
   return value.replace(/[&<>"']/g, (character) => XML_ESCAPES[character])
 }
 
-function textTemplateSvg(content) {
-  return makeSvg(
+function textTemplateSvg(content, xmlVersion = null) {
+  const declaration = xmlVersion === null ? "" : `<?xml version="${xmlVersion}"?>`
+  return `${declaration}${makeSvg(
     160,
     160,
     `<rect x="0" y="0" width="160" height="160" fill="#111111"/><text x="12" y="80" ${FONT} font-size="24" fill="#ffffff">${content}</text>`
-  )
+  )}`
 }
 
 function textTemplateWidget(defaults) {
   return smallWidget(textTemplateSvg("{{label}}"), defaults)
 }
 
-function literalTextPng(value) {
-  return renderWidget(smallWidget(textTemplateSvg(escapeXml(value))), "small")
+function literalTextPng(value, xmlVersion = null) {
+  return renderWidget(smallWidget(textTemplateSvg(escapeXml(value), xmlVersion)), "small")
 }
 
 function backgroundOnlyPng() {
@@ -267,30 +268,53 @@ test("minimal substitution does not inflate unrelated XML toward the 64 KiB limi
   assert.equal(pngInfo(renderWidget(encodedBound, "small", { label: "Yo" })).width, 320)
 })
 
-function assertEncodedTextMapping(suffix) {
-  const widget = smallWidget(textTemplateSvg(`&#123;&#123;label&#125;&#125;${suffix}`), {
-    label: "Hi"
-  })
+function assertEncodedTextMapping(suffix, xmlVersion = null) {
+  const widget = smallWidget(
+    textTemplateSvg(`&#123;&#123;label&#125;&#125;${suffix}`, xmlVersion),
+    {
+      label: "Hi"
+    }
+  )
   assert.equal(validateWidget(widget), widget)
   const png = renderWidget(widget, "small")
   assert.equal(pngInfo(png).width, 320)
-  assert.equal(png, literalTextPng(`Hi${suffix}`))
+  assert.equal(png, literalTextPng(`Hi${suffix}`, xmlVersion))
 }
 
-test("text mapping preserves NEL (U+0085) per XML 1.0", () => {
-  assertEncodedTextMapping("\u0085tail")
+test("XML 1.0 preserves NEL, LS and CR+NEL", () => {
+  for (const xmlVersion of [null, "1.0"]) {
+    assertEncodedTextMapping("\u0085tail", xmlVersion)
+    assertEncodedTextMapping("\u2028tail", xmlVersion)
+    assertEncodedTextMapping("\r\u0085tail", xmlVersion)
+  }
 })
 
-test("text mapping preserves LS (U+2028) per XML 1.0", () => {
-  assertEncodedTextMapping("\u2028tail")
+test("XML 1.0 normalizes CRLF and CR", () => {
+  for (const xmlVersion of [null, "1.0"]) {
+    assertEncodedTextMapping("\r\ntail", xmlVersion)
+    assertEncodedTextMapping("\rtail", xmlVersion)
+    assertEncodedTextMapping("\r\u2028tail", xmlVersion)
+  }
 })
 
-test("text mapping does not consume NEL after CR", () => {
-  assertEncodedTextMapping("\r\u0085tail")
+test("XML 1.1 normalizes NEL and LS", () => {
+  assertEncodedTextMapping("\u0085tail", "1.1")
+  assertEncodedTextMapping("\u2028tail", "1.1")
 })
 
-test("text mapping keeps CRLF baseline normalization", () => {
-  assertEncodedTextMapping("\r\ntail")
+test("XML 1.1 normalizes CR+NEL, CRLF and CR", () => {
+  assertEncodedTextMapping("\r\u0085tail", "1.1")
+  assertEncodedTextMapping("\r\ntail", "1.1")
+  assertEncodedTextMapping("\rtail", "1.1")
+  assertEncodedTextMapping("\r\u2028tail", "1.1")
+})
+
+test("XML 1.1 binds literal placeholder beside normalized NEL", () => {
+  const widget = smallWidget(textTemplateSvg("{{label}}\u0085tail", "1.1"), {
+    label: "Hi"
+  })
+  assert.equal(validateWidget(widget), widget)
+  assert.equal(renderWidget(widget, "small"), literalTextPng("Hi\u0085tail", "1.1"))
 })
 
 test("defaults and override values share the Unicode length limit", () => {
