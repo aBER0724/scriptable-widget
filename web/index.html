@@ -92,9 +92,19 @@
               <section class="panel library-panel" aria-labelledby="library-title">
                 <div class="panel-head">
                   <h2 id="library-title" class="panel-title">作品库</h2>
-                  <button type="button" class="btn btn-secondary btn-small" id="upload-button">
-                    上传作品包
-                  </button>
+                  <div class="library-head-actions">
+                    <button
+                      type="button"
+                      class="btn btn-secondary btn-small"
+                      id="library-view-toggle"
+                      aria-pressed="false"
+                    >
+                      作品库
+                    </button>
+                    <button type="button" class="btn btn-secondary btn-small" id="upload-button">
+                      上传作品包
+                    </button>
+                  </div>
                   <input
                     type="file"
                     id="upload-input"
@@ -108,6 +118,17 @@
                 <p class="empty-state" id="library-empty" hidden>
                   还没有作品。上传作品包，或让 Agent 生成草稿。
                 </p>
+                <div class="radial-stage" id="radial-stage" hidden>
+                  <div
+                    class="radial-viewport"
+                    id="radial-viewport"
+                    role="group"
+                    aria-label="作品库"
+                    tabindex="0"
+                  >
+                    <div class="radial-world" id="radial-world"></div>
+                  </div>
+                </div>
                 <div class="library-list" id="library-list"></div>
               </section>
 
