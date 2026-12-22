@@ -275,23 +275,39 @@ function readCacheEntry(fm, path, context) {
 function readCache(fm, location, context) {
   try {
     const candidates = listCacheCandidates(fm, location);
+    let best = null;
     for (const candidate of candidates) {
       const entry = readCacheEntry(fm, candidate.path, context);
-      if (entry) return entry;
+      if (!entry) continue;
+      if (!best || entry.revision > best.revision) best = entry;
     }
-    return null;
+    return best;
   } catch (error) {
     console.error("Agent Widget: cache read failed", error);
     return null;
   }
 }
 
-function pruneCache(fm, location) {
+function pruneCache(fm, location, context) {
   try {
     const candidates = listCacheCandidates(fm, location);
-    for (let index = MAX_CACHE_REVISIONS; index < candidates.length; index += 1) {
+    const valid = [];
+    for (const candidate of candidates) {
+      const entry = readCacheEntry(fm, candidate.path, context);
+      if (entry) {
+        valid.push({ path: candidate.path, revision: entry.revision });
+      } else {
+        try {
+          fm.remove(candidate.path);
+        } catch (error) {
+          console.error("Agent Widget: cache prune failed", error);
+        }
+      }
+    }
+    valid.sort((a, b) => b.revision - a.revision);
+    for (let index = MAX_CACHE_REVISIONS; index < valid.length; index += 1) {
       try {
-        fm.remove(candidates[index].path);
+        fm.remove(valid[index].path);
       } catch (error) {
         console.error("Agent Widget: cache prune failed", error);
       }
@@ -316,7 +332,7 @@ function writeCache(fm, location, context, snapshot) {
     };
     const path = fm.joinPath(location.directory, `${location.key}-${snapshot.revision}${location.suffix}`);
     fm.writeString(path, JSON.stringify(entry));
-    pruneCache(fm, location);
+    pruneCache(fm, location, context);
     return true;
   } catch (error) {
     console.error("Agent Widget: cache write failed", error);
@@ -555,6 +571,10 @@ async function main() {
     snapshot = await fetchSnapshot(server, token, slot, family, cached ? cached.revision : null);
   } catch (error) {
     if (!(error instanceof WidgetError)) throw error;
+    if (fm && location) {
+      const latestCached = readCache(fm, location, context);
+      if (latestCached) cached = latestCached;
+    }
     errorInfo = describeError(error, cached);
     console.error("Agent Widget: snapshot fetch failed", error.kind, error.cause ? String(error.cause) : "");
   }
@@ -562,7 +582,9 @@ async function main() {
   const widget = createWidgetBase();
   if (snapshot) {
     if (fm && location) writeCache(fm, location, context, snapshot);
-    const stack = renderArtwork(widget, snapshot.imageObject, family);
+    const latest = fm && location ? readCache(fm, location, context) : null;
+    const renderSnapshot = latest || snapshot;
+    const stack = renderArtwork(widget, renderSnapshot.imageObject, family);
     attachArtworkRefresh(stack, widget, slot, family);
   } else {
     renderErrorState(widget, errorInfo, cached, slot, family, {

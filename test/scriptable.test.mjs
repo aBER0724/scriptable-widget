@@ -365,10 +365,7 @@ if (isDirectRun) {
 
     const olderRun = host.run({ runsInWidget: true, widgetFamily: "medium", widgetParameter: "slot-a" });
     await firstRequested;
-    const newerRun = host.run({
-      runsInWidget: false,
-      queryParameters: { refresh: "1", slot: "slot-a", family: "medium" }
-    });
+    const newerRun = host.run({ runsInWidget: true, widgetFamily: "medium", widgetParameter: "slot-a" });
     await secondRequested;
 
     pending[1].resolve(snapshotResponse(makeSnapshot({
@@ -387,7 +384,7 @@ if (isDirectRun) {
       image: png2
     })));
     const olderResult = await olderRun;
-    assert.deepEqual(collectImages(olderResult.widget)[0].image.buffer, Buffer.from(png2, "base64"));
+    assert.deepEqual(collectImages(olderResult.widget)[0].image.buffer, Buffer.from(png3, "base64"));
 
     host.requestHandler = async () => { throw new Error("offline"); };
     const offline = await host.run({ runsInWidget: true, widgetFamily: "medium", widgetParameter: "slot-a" });
@@ -424,6 +421,34 @@ if (isDirectRun) {
     const result = await host.run({ runsInWidget: true, widgetFamily: "medium", widgetParameter: "slot-a" });
     assert.deepEqual(result.widget.backgroundImage.buffer, Buffer.from(pngs[5], "base64"));
     assert.ok(collectTexts(result.widget).includes(COPY.showingCached));
+  });
+
+  test("corrupt higher revisions cannot evict a lower valid cache entry during prune", async () => {
+    const host = configuredHost();
+    const png = makePngForFamily("medium", "#abcdef");
+    host.requestHandler = async () => snapshotResponse(makeSnapshot({
+      slotId: "slot-a",
+      revision: 1,
+      family: "medium",
+      image: png
+    }));
+    await host.run({ runsInWidget: true, widgetFamily: "medium", widgetParameter: "slot-a" });
+    const validPath = host.cacheEntries()[0].path;
+    const prefix = validPath.slice(0, validPath.lastIndexOf("-") + 1);
+    host.files.delete(validPath);
+    for (const revision of [2, 3, 4]) {
+      host.files.set(`${prefix}${revision}.json`, "{corrupt snapshot");
+    }
+
+    const result = await host.run({ runsInWidget: true, widgetFamily: "medium", widgetParameter: "slot-a" });
+    assert.deepEqual(collectImages(result.widget)[0].image.buffer, Buffer.from(png, "base64"));
+    assert.equal(latestCacheEntry(host).parsed.revision, 1);
+    assert.ok(host.cacheEntries().length <= 3);
+
+    host.requestHandler = async () => { throw new Error("offline"); };
+    const offline = await host.run({ runsInWidget: true, widgetFamily: "medium", widgetParameter: "slot-a" });
+    assert.deepEqual(offline.widget.backgroundImage.buffer, Buffer.from(png, "base64"));
+    assert.ok(collectTexts(offline.widget).includes(COPY.showingCached));
   });
 
   test("cache is isolated by server, identity, slot, and family", async () => {
