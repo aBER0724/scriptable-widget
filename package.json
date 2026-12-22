@@ -8,6 +8,7 @@
   },
   "scripts": {
     "format": "node scripts/format.mjs",
+    "start": "node server/index.mjs",
     "verify": "node scripts/verify.mjs"
   },
   "dependencies": {
