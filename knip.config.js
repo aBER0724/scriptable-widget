@@ -1,6 +1,11 @@
 import path from "node:path"
 import * as html from "prettier/plugins/html"
 
+const webRoot = path
+  .resolve(import.meta.dirname, "web")
+  .split(path.sep)
+  .join("/")
+
 function getAttribute(node, name) {
   return node.attrs?.find((attribute) => attribute.name === name)?.value
 }
@@ -8,9 +13,12 @@ function getAttribute(node, name) {
 function toImportSpecifier(src, filename) {
   const clean = src.trim().split(/[?#]/, 1)[0]
   if (!clean || /^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(clean)) return null
-  if (!clean.startsWith("/")) return clean.startsWith(".") ? clean : `./${clean}`
-  const htmlDir = path.posix.dirname(filename.split(path.sep).join("/"))
-  const relative = path.posix.relative(htmlDir, path.posix.join(htmlDir, clean.slice(1)))
+  const normalizedFilename = path.resolve(filename).split(path.sep).join("/")
+  const htmlDir = path.posix.dirname(normalizedFilename)
+  const target = clean.startsWith("/")
+    ? path.posix.resolve(webRoot, `.${clean}`)
+    : path.posix.resolve(htmlDir, clean)
+  const relative = path.posix.relative(htmlDir, target)
   return relative.startsWith(".") ? relative : `./${relative}`
 }
 
