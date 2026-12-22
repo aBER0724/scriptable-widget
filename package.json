@@ -16,10 +16,11 @@
     "saxes": "^6.0.0"
   },
   "devDependencies": {
-    "@eslint/js": "^10.0.1",
-    "eslint": "^10.17.0",
+    "@eslint/js": "^9.39.5",
+    "eslint": "^9.39.5",
     "globals": "^17.15.1",
     "isomorphic-git": "^1.45.16",
+    "knip": "^5.88.1",
     "prettier": "^3.10.3"
   },
   "prettier": {

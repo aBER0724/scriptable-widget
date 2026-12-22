@@ -1,8 +1,20 @@
 import fs from "node:fs"
+import path from "node:path"
 import { spawnSync } from "node:child_process"
 import { ESLint } from "eslint"
 import * as prettier from "prettier"
-import { absolute, codeFiles, formatFiles, root, sourceFiles, testFiles } from "./gate-files.mjs"
+import {
+  absolute,
+  formatFiles,
+  lineCountFiles,
+  lintFiles,
+  root,
+  sourceFiles,
+  testFiles,
+  trackedFiles
+} from "./gate-files.mjs"
+
+const maxLines = 1000
 
 function runNode(args) {
   const result = spawnSync(process.execPath, args, { cwd: root, encoding: "utf8" })
@@ -12,6 +24,13 @@ function runNode(args) {
     process.stderr.write(result.stdout ?? "")
   }
   return result.status
+}
+
+function countLines(text) {
+  if (text.length === 0) return 0
+  const lines = text.split(/\r\n|\r|\n/)
+  if (lines.at(-1) === "") lines.pop()
+  return lines.length
 }
 
 const failures = []
@@ -42,7 +61,7 @@ if (unformatted.length > 0) {
 console.log(`verify: format check passed for ${formatFiles.length} file(s)`)
 
 const eslint = new ESLint({ cwd: root })
-const results = await eslint.lintFiles(codeFiles.map(absolute))
+const results = await eslint.lintFiles(lintFiles.map(absolute))
 const errorCount = results.reduce((sum, result) => sum + result.errorCount, 0)
 const warningCount = results.reduce((sum, result) => sum + result.warningCount, 0)
 if (errorCount + warningCount > 0) {
@@ -51,7 +70,7 @@ if (errorCount + warningCount > 0) {
   console.error(`verify: lint failed (${errorCount} error(s), ${warningCount} warning(s))`)
   process.exit(1)
 }
-console.log(`verify: lint passed for ${codeFiles.length} file(s)`)
+console.log(`verify: lint passed for ${lintFiles.length} file(s)`)
 
 if (testFiles.length === 0) {
   console.log("verify: no test/*.test.mjs files found; no tests run")
@@ -64,5 +83,49 @@ if (testFiles.length === 0) {
   }
   console.log(`verify: tests passed (${testFiles.length} file(s))`)
 }
+
+const oversized = []
+for (const file of lineCountFiles) {
+  const text = await fs.promises.readFile(absolute(file), "utf8")
+  const lineCount = countLines(text)
+  if (lineCount > maxLines) oversized.push(`${file} (${lineCount})`)
+}
+if (oversized.length > 0) {
+  console.error(`verify: line count check failed (max ${maxLines}): ${oversized.join(", ")}`)
+  process.exit(1)
+}
+console.log(`verify: line count check passed for ${lineCountFiles.length} file(s)`)
+
+const mirrorParent = path.join(root, ".tmp")
+await fs.promises.mkdir(mirrorParent, { recursive: true })
+const mirror = await fs.promises.mkdtemp(path.join(mirrorParent, "knip-"))
+let knipStatus = 0
+let knipStdout = ""
+let knipStderr = ""
+try {
+  for (const file of trackedFiles) {
+    const target = path.join(mirror, ...file.split("/"))
+    await fs.promises.mkdir(path.dirname(target), { recursive: true })
+    await fs.promises.copyFile(absolute(file), target)
+  }
+  const knipBin = path.join(root, "node_modules", "knip", "bin", "knip.js")
+  const result = spawnSync(process.execPath, [knipBin, "--reporter", "compact", "--no-progress"], {
+    cwd: mirror,
+    encoding: "utf8"
+  })
+  if (result.error) throw result.error
+  knipStatus = result.status
+  knipStdout = result.stdout ?? ""
+  knipStderr = result.stderr ?? ""
+} finally {
+  await fs.promises.rm(mirror, { recursive: true, force: true })
+}
+if (knipStatus !== 0) {
+  process.stderr.write(knipStderr)
+  process.stderr.write(knipStdout)
+  console.error("verify: unused code check failed")
+  process.exit(1)
+}
+console.log("verify: unused code check passed")
 
 console.log("verify: passed")

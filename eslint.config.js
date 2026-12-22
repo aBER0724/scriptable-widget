@@ -6,9 +6,11 @@ const scriptableGlobals = {
   CallbackURL: "readonly",
   Color: "readonly",
   Device: "readonly",
+  Data: "readonly",
   DrawContext: "readonly",
   FileManager: "readonly",
   Font: "readonly",
+  Image: "readonly",
   Keychain: "readonly",
   LinearGradient: "readonly",
   ListWidget: "readonly",
@@ -26,6 +28,7 @@ const scriptableGlobals = {
   Size: "readonly",
   Speech: "readonly",
   Timer: "readonly",
+  URLScheme: "readonly",
   WebView: "readonly",
   args: "readonly",
   config: "readonly",
@@ -56,7 +59,7 @@ export default [
       "server/**/*.{js,mjs,cjs}",
       "protocol/**/*.{js,mjs,cjs}",
       "test/**/*.{js,mjs,cjs}",
-      "eslint.config.js"
+      "*.{js,mjs,cjs}"
     ],
     languageOptions: { globals: { ...globals.node } }
   },
