@@ -829,6 +829,19 @@ test("slot conflict and size errors are explicit and refresh enables retry with 
   assert.equal(studio.getState().errors.slot, COPY.previewFailed);
   assert.notEqual(studio.getState().errors.slot, COPY.sizeMismatch);
 });
+test("INVALID_PARAMS with a parameter named family is not reported as a size mismatch", async () => {
+  const widget = makeWidget("named-family", { defaults: { family: "默认" } });
+  let putHandler = async () => { throw new ApiError(422, "INVALID_PARAMS", 'Invalid params: parameter "family" exceeds 512 characters'); };
+  const api = makeApi({ ...connectedHandlers([{ widget, version: 1 }], []), putSlot: (...args) => putHandler(...args) });
+  const studio = createStudio({ api });
+  await studio.connect("t");
+  assert.equal(await studio.createSlot("home-1"), false);
+  assert.equal(studio.getState().errors.slot, COPY.previewFailed);
+  assert.notEqual(studio.getState().errors.slot, COPY.sizeMismatch);
+  putHandler = async () => { throw new ApiError(422, "UNSUPPORTED_FAMILY", "missing view"); };
+  assert.equal(await studio.createSlot("home-1"), false);
+  assert.equal(studio.getState().errors.slot, COPY.sizeMismatch);
+});
 test("slot apply race cannot overwrite newer form edits or a newly selected slot", async () => {
   const alpha = makeWidget("alpha", { defaults: { title: "默认" } });
   const beta = makeWidget("beta", { defaults: { title: "乙" } });

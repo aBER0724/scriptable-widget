@@ -206,10 +206,12 @@ function mapSaveError(error) {
 function isMissingViewError(error) {
   if (!error) return false;
   const code = String(error.code ?? "").toUpperCase();
+  if (code === "INVALID_PARAMS" || code === "INVALID_PARAM" || code === "INVALID_PARAMETER" || code === "PARAM_TOO_LONG" || code.includes("PARAM")) return false;
   if (code === "FAMILY_MISMATCH" || code === "UNSUPPORTED_FAMILY" || code === "MISSING_VIEW" || code === "UNSUPPORTED_VIEW" || code === "VIEW_NOT_FOUND") return true;
   if (code.includes("FAMILY") || code.includes("VIEW")) return true;
   if (error.status !== 422) return false;
   const message = String(error.message ?? "").toLowerCase();
+  if (message.includes("param") || message.includes("参数")) return false;
   return message.includes("family") || message.includes("view") || message.includes("视图") || message.includes("尺寸");
 }
 
