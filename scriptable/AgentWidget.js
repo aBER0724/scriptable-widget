@@ -50,7 +50,7 @@ function normalizeServer(raw) {
       if (parsed.username || parsed.password || parsed.search || parsed.hash) return null
       const path = parsed.pathname.replace(/\/+$/, "")
       return `${parsed.protocol}//${parsed.host}${path}`
-    } catch (error) {
+    } catch {
       return null
     }
   }
@@ -137,7 +137,7 @@ function decodePngBase64(imageBase64, family) {
   let bytes
   try {
     bytes = data.getBytes()
-  } catch (error) {
+  } catch {
     return null
   }
   if (!bytes || typeof bytes.length !== "number" || bytes.length < 24) return null
@@ -220,7 +220,7 @@ function ensureCacheDirectory(fm, directory) {
     exists =
       fm.fileExists(directory) ||
       (typeof fm.isDirectory === "function" && fm.isDirectory(directory))
-  } catch (error) {
+  } catch {
     exists = false
   }
   if (!exists) fm.createDirectory(directory, true)

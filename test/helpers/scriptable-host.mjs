@@ -151,7 +151,7 @@ function createScriptableHost(options = {}) {
         let parsed = null
         try {
           parsed = JSON.parse(content)
-        } catch (error) {
+        } catch {
           parsed = null
         }
         entries.push({ path: filePath, content, parsed })
@@ -573,7 +573,7 @@ function createScriptableHost(options = {}) {
         if (typeof value === "string") return value
         try {
           return JSON.stringify(value)
-        } catch (error) {
+        } catch {
           return String(value)
         }
       })

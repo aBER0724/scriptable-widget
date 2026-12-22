@@ -46,7 +46,7 @@ export default [
       sourceType: "module"
     },
     rules: {
-      "no-unused-vars": ["error", { vars: "all", args: "all", caughtErrors: "none" }],
+      "no-unused-vars": ["error", { vars: "all", args: "all", caughtErrors: "all" }],
       "max-lines": ["error", { max: 1000, skipBlankLines: false, skipComments: false }]
     }
   },
