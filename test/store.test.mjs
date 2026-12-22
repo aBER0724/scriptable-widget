@@ -6,7 +6,7 @@ import { createStore, StoreError } from "../server/store.mjs"
 import {
   validateWidget as realValidateWidget,
   renderWidget as realRenderWidget
-} from "./helpers/t2-protocol/index.mjs"
+} from "../protocol/index.mjs"
 
 const ID_PATTERN = /^[a-zA-Z0-9_-]{1,64}$/
 const FAMILIES = new Set(["small", "medium", "large"])
@@ -147,44 +147,31 @@ function createRaceFs(holdRename) {
   const reachedRename = new Promise((resolve) => {
     signalReached = resolve
   })
-  let signalReady
-  const ready = new Promise((resolve) => {
-    signalReady = resolve
-  })
-  let readySignaled = false
-  const markReady = () => {
-    if (readySignaled) return
-    readySignaled = true
-    signalReady()
-  }
+  const events = []
   let hold = holdRename
   const impl = {
     readFile: async (...args) => {
-      const result = await fs.readFile(...args)
-      if (String(args[0]).split(path.sep).includes("slots")) markReady()
-      return result
+      events.push("readFile")
+      return fs.readFile(...args)
     },
     readdir: async (...args) => {
-      try {
-        const result = await fs.readdir(...args)
-        markReady()
-        return result
-      } catch (error) {
-        markReady()
-        throw error
-      }
+      events.push("readdir")
+      return fs.readdir(...args)
     },
     mkdir: async (...args) => {
-      try {
-        return await fs.mkdir(...args)
-      } catch (error) {
-        if (error && error.code === "EEXIST") markReady()
-        throw error
-      }
+      events.push("mkdir")
+      return fs.mkdir(...args)
     },
-    writeFile: (...args) => fs.writeFile(...args),
-    rm: (...args) => fs.rm(...args),
+    writeFile: async (...args) => {
+      events.push("writeFile")
+      return fs.writeFile(...args)
+    },
+    rm: async (...args) => {
+      events.push("rm")
+      return fs.rm(...args)
+    },
     rename: async (oldPath, newPath) => {
+      events.push("rename")
       if (hold && String(oldPath).includes(".tmp-")) {
         hold = false
         signalReached()
@@ -193,7 +180,7 @@ function createRaceFs(holdRename) {
       return fs.rename(oldPath, newPath)
     }
   }
-  return { fs: impl, reachedRename, ready, release: () => releaseRename() }
+  return { fs: impl, reachedRename, release: () => releaseRename(), events }
 }
 
 test("createStore requires dataDir, validateWidget, and renderWidget", () => {
@@ -827,7 +814,10 @@ test("two independent stores serialize concurrent widget uploads and slot CAS", 
   const pendingUploadA = uploadStoreA.putWidget(makeWidget("alpha", { name: "A" }))
   await uploadA.reachedRename
   const pendingUploadB = uploadStoreB.putWidget(makeWidget("alpha", { name: "B" }))
-  await uploadB.ready
+  await Promise.resolve()
+  assert.deepEqual(uploadB.events, [])
+  const otherStore = createTestStore(await makeDataDir(t)).store
+  assert.equal((await otherStore.putWidget(makeWidget("other"))).version, 1)
   uploadA.release()
   const uploads = await Promise.all([pendingUploadA, pendingUploadB])
   assert.deepEqual(
@@ -855,7 +845,8 @@ test("two independent stores serialize concurrent widget uploads and slot CAS", 
     params: { label: "from-b" },
     expectedRevision: 1
   })
-  await slotB.ready
+  await Promise.resolve()
+  assert.deepEqual(slotB.events, [])
   slotA.release()
   const outcomes = await Promise.allSettled([pendingSlotA, pendingSlotB])
   const fulfilled = outcomes.filter((outcome) => outcome.status === "fulfilled")

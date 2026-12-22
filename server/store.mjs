@@ -6,9 +6,7 @@ const ID_PATTERN = /^[a-zA-Z0-9_-]{1,64}$/
 const FAMILY_SET = new Set(["small", "medium", "large"])
 const IMAGE_BASE64 = /^[A-Za-z0-9+/]+={0,2}$/
 const MAX_PARAM_LENGTH = 512
-const LOCK_DIRECTORY = ".store.lock"
-const LOCK_TIMEOUT_MS = 5000
-const LOCK_RETRY_MS = 2
+const dataDirQueues = new Map()
 
 export class StoreError extends Error {
   constructor(status, code, message, options) {
@@ -61,39 +59,22 @@ function decodeStorageId(encoded) {
   return id
 }
 
-function viewIsXml11(widget, family) {
-  const svg =
-    isPlainObject(widget.views) && typeof widget.views[family] === "string"
-      ? widget.views[family]
-      : ""
-  const declaration = /^\s*<\?xml\b[^>]*\bversion\s*=\s*["']([^"']+)["']/i.exec(svg)
-  return Boolean(declaration && declaration[1] === "1.1")
-}
-
-function isValidXmlText(value, xml11) {
-  for (const character of value) {
-    const code = character.codePointAt(0)
-    if (code === 0x9 || code === 0xa || code === 0xd) continue
-    if (code < 0x20) return false
-    if (xml11) {
-      if (code >= 0x7f && code <= 0x84) return false
-      if (code === 0x85) continue
-      if (code >= 0x86 && code <= 0x9f) return false
-    }
-    if (code >= 0x20 && code <= 0xd7ff) continue
-    if (code >= 0xe000 && code <= 0xfffd) continue
-    if (code >= 0x10000 && code <= 0x10ffff) continue
-    return false
-  }
-  return true
-}
-
 function isParamRenderError(error) {
   return error instanceof Error && /^Invalid (?:params|SVG):/.test(error.message)
 }
 
-function delay(milliseconds) {
-  return new Promise((resolve) => setTimeout(resolve, milliseconds))
+function withDataDirQueue(rootDir, operation) {
+  const previous = dataDirQueues.get(rootDir) || Promise.resolve()
+  const result = previous.then(operation, operation)
+  const settled = result.then(
+    () => undefined,
+    () => undefined
+  )
+  dataDirQueues.set(rootDir, settled)
+  settled.then(() => {
+    if (dataDirQueues.get(rootDir) === settled) dataDirQueues.delete(rootDir)
+  })
+  return result
 }
 
 function validateSlotId(slotId) {
@@ -126,14 +107,13 @@ function parseSlotInput(input) {
   return { widgetId, version, family, params: params ?? {}, expectedRevision }
 }
 
-function normalizeParams(widget, rawParams, family) {
+function normalizeParams(widget, rawParams) {
   const defaults = widget.defaults
   if (!isPlainObject(defaults)) throw corrupted("Stored widget defaults are invalid")
   const provided = rawParams ?? {}
   if (!isPlainObject(provided)) {
     throw new StoreError(422, "INVALID_PARAMS", "Params must be an object")
   }
-  const xml11 = viewIsXml11(widget, family)
   for (const [key, value] of Object.entries(provided)) {
     if (!hasOwn(defaults, key)) {
       throw new StoreError(422, "INVALID_PARAMS", `Unknown parameter: ${key}`)
@@ -143,13 +123,6 @@ function normalizeParams(widget, rawParams, family) {
     }
     if (codePointLength(value) > MAX_PARAM_LENGTH) {
       throw new StoreError(422, "INVALID_PARAMS", `Parameter ${key} exceeds 512 characters`)
-    }
-    if (!isValidXmlText(value, xml11)) {
-      throw new StoreError(
-        422,
-        "INVALID_PARAMS",
-        `Parameter ${key} contains characters that cannot be rendered`
-      )
     }
   }
   const effective = {}
@@ -261,80 +234,6 @@ export function createStore({ dataDir, validateWidget, renderWidget, fs: fsImpl 
   const rootDir = path.resolve(dataDir)
   const widgetsDir = path.join(rootDir, "widgets")
   const slotsDir = path.join(rootDir, "slots")
-  let writeTail = Promise.resolve()
-
-  async function acquireStoreLock() {
-    const lockPath = path.join(rootDir, LOCK_DIRECTORY)
-    try {
-      await fsImpl.mkdir(rootDir, { recursive: true })
-    } catch (error) {
-      throw new StoreError(
-        500,
-        "STORE_LOCK_FAILED",
-        `Failed to prepare data directory: ${error instanceof Error ? error.message : String(error)}`,
-        { cause: error }
-      )
-    }
-    const deadline = Date.now() + LOCK_TIMEOUT_MS
-    while (true) {
-      try {
-        await fsImpl.mkdir(lockPath, { recursive: false })
-        return async () => {
-          try {
-            await fsImpl.rm(lockPath, { recursive: true, force: true })
-          } catch (error) {
-            throw new StoreError(
-              500,
-              "STORE_LOCK_FAILED",
-              `Failed to release store lock: ${error instanceof Error ? error.message : String(error)}`,
-              { cause: error }
-            )
-          }
-        }
-      } catch (error) {
-        if (!error || error.code !== "EEXIST") {
-          throw new StoreError(
-            500,
-            "STORE_LOCK_FAILED",
-            `Failed to acquire store lock: ${error instanceof Error ? error.message : String(error)}`,
-            { cause: error }
-          )
-        }
-        if (Date.now() >= deadline) {
-          throw new StoreError(500, "STORE_LOCK_TIMEOUT", "Timed out waiting for store lock")
-        }
-        await delay(LOCK_RETRY_MS)
-      }
-    }
-  }
-
-  function withWriteLock(operation) {
-    const run = async () => {
-      const release = await acquireStoreLock()
-      let result
-      let failure = null
-      try {
-        result = await operation()
-      } catch (error) {
-        failure = error
-      }
-      try {
-        await release()
-      } catch (releaseError) {
-        if (failure) console.error("store: failed to release lock after error", releaseError)
-        else failure = releaseError
-      }
-      if (failure) throw failure
-      return result
-    }
-    const result = writeTail.then(run, run)
-    writeTail = result.then(
-      () => undefined,
-      () => undefined
-    )
-    return result
-  }
-
   function widgetDir(widgetId) {
     return path.join(widgetsDir, encodeStorageId(widgetId))
   }
@@ -484,8 +383,8 @@ export function createStore({ dataDir, validateWidget, renderWidget, fs: fsImpl 
   }
 
   async function putWidget(widget) {
-    const validated = validateWidgetInput(widget, validateWidget)
-    return withWriteLock(async () => {
+    return withDataDirQueue(rootDir, async () => {
+      const validated = validateWidgetInput(widget, validateWidget)
       const versions = await listWidgetVersionNumbers(validated.id)
       const nextVersion = versions.length === 0 ? 1 : versions[versions.length - 1] + 1
       await atomicWriteJson(widgetFilePath(validated.id, nextVersion), {
@@ -519,9 +418,9 @@ export function createStore({ dataDir, validateWidget, renderWidget, fs: fsImpl 
   }
 
   async function putSlot(slotId, input) {
-    validateSlotId(slotId)
-    const parsed = parseSlotInput(input)
-    return withWriteLock(async () => {
+    return withDataDirQueue(rootDir, async () => {
+      validateSlotId(slotId)
+      const parsed = parseSlotInput(input)
       const storedWidget = await readWidgetVersion(parsed.widgetId, parsed.version)
       if (!hasView(storedWidget.widget, parsed.family)) {
         throw new StoreError(
@@ -530,7 +429,7 @@ export function createStore({ dataDir, validateWidget, renderWidget, fs: fsImpl 
           `Widget ${parsed.widgetId}@${parsed.version} does not declare view: ${parsed.family}`
         )
       }
-      const effectiveParams = normalizeParams(storedWidget.widget, parsed.params, parsed.family)
+      const effectiveParams = normalizeParams(storedWidget.widget, parsed.params)
       await renderImage(storedWidget.widget, parsed.family, effectiveParams, true)
       const existing = await readSlotFile(slotId)
       let revision
@@ -604,7 +503,7 @@ export function createStore({ dataDir, validateWidget, renderWidget, fs: fsImpl 
     }
     let params
     try {
-      params = normalizeParams(storedWidget.widget, slot.params, slot.family)
+      params = normalizeParams(storedWidget.widget, slot.params)
     } catch (error) {
       throw corrupted(`Stored slot ${slotId} has invalid params`, error)
     }
@@ -626,7 +525,7 @@ export function createStore({ dataDir, validateWidget, renderWidget, fs: fsImpl 
     if (!hasView(validated, family)) {
       throw new StoreError(422, "UNSUPPORTED_FAMILY", `Widget does not declare view: ${family}`)
     }
-    const effectiveParams = normalizeParams(validated, params, family)
+    const effectiveParams = normalizeParams(validated, params)
     const image = await renderImage(validated, family, effectiveParams, true)
     return { image }
   }
