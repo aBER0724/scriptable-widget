@@ -1,182 +1,310 @@
 <!doctype html>
 <html lang="zh-CN">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="color-scheme" content="light dark">
-  <title>Agent Widget</title>
-  <link rel="stylesheet" href="/styles.css">
-  <script type="module" src="/app.js"></script>
-</head>
-<body>
-  <div class="page">
-    <header class="site-header">
-      <div class="brand">
-        <span class="brand-mark" aria-hidden="true">
-          <span class="brand-mark-a"></span>
-          <span class="brand-mark-b"></span>
-          <span class="brand-mark-c"></span>
-        </span>
-        <h1 class="brand-name">Agent Widget</h1>
-      </div>
-      <div class="header-actions" id="header-actions" hidden>
-        <button type="button" class="btn btn-secondary btn-compact" id="refresh-button">刷新</button>
-        <button type="button" class="btn btn-ghost btn-compact" id="disconnect-button">断开连接</button>
-      </div>
-    </header>
-
-    <main class="main">
-      <section class="auth-view" id="auth-view">
-        <div class="auth-art" aria-hidden="true">
-          <div class="auth-tile auth-tile-large">
-            <span class="auth-tile-line auth-tile-line-h"></span>
-            <span class="auth-tile-line auth-tile-line-v"></span>
-            <span class="auth-tile-bar auth-tile-bar-a"></span>
-            <span class="auth-tile-bar auth-tile-bar-b"></span>
-          </div>
-          <div class="auth-tile auth-tile-medium">
-            <span class="auth-tile-bar auth-tile-bar-c"></span>
-            <span class="auth-tile-bar auth-tile-bar-d"></span>
-          </div>
-          <div class="auth-tile auth-tile-small">
-            <span class="auth-tile-dot"></span>
-          </div>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="color-scheme" content="light dark" />
+    <title>Agent Widget</title>
+    <link rel="stylesheet" href="/styles.css" />
+    <link rel="stylesheet" href="/styles-tail.css" />
+    <script type="module" src="/app.js"></script>
+  </head>
+  <body>
+    <div class="page">
+      <header class="site-header">
+        <div class="brand">
+          <span class="brand-mark" aria-hidden="true">
+            <span class="brand-mark-a"></span>
+            <span class="brand-mark-b"></span>
+            <span class="brand-mark-c"></span>
+          </span>
+          <h1 class="brand-name">Agent Widget</h1>
         </div>
-
-        <div class="auth-card">
-          <h2 class="auth-title" id="auth-title">管理令牌</h2>
-          <form class="token-form" id="auth-form" novalidate>
-            <input
-              id="token-input"
-              class="input token-input"
-              type="password"
-              name="token"
-              autocomplete="off"
-              autocapitalize="off"
-              spellcheck="false"
-              aria-labelledby="auth-title"
-              aria-describedby="auth-error"
-            >
-            <button type="submit" class="btn btn-primary" id="connect-button" disabled>连接</button>
-          </form>
-          <p class="message message-info" id="auth-status" role="status" hidden>正在加载…</p>
-          <p class="message message-error" id="auth-error" role="alert" hidden></p>
+        <div class="header-actions" id="header-actions" hidden>
+          <button type="button" class="btn btn-secondary btn-compact" id="refresh-button">
+            刷新
+          </button>
+          <button type="button" class="btn btn-ghost btn-compact" id="disconnect-button">
+            断开连接
+          </button>
         </div>
-      </section>
+      </header>
 
-      <section class="workspace" id="workspace" hidden>
-        <p class="message message-info workspace-status" id="workspace-loading" role="status" hidden>正在加载…</p>
-        <p class="message message-error workspace-status" id="workspace-error" role="alert" hidden></p>
-
-        <div class="workspace-grid">
-          <div class="rail-left">
-            <section class="panel library-panel" aria-labelledby="library-title">
-              <div class="panel-head">
-                <h2 id="library-title" class="panel-title">作品库</h2>
-                <button type="button" class="btn btn-secondary btn-small" id="upload-button">上传作品包</button>
-                <input type="file" id="upload-input" class="visually-hidden" accept=".json,application/json" tabindex="-1" aria-hidden="true">
-              </div>
-              <p class="message message-error" id="upload-error" role="alert" hidden></p>
-              <p class="empty-state" id="library-empty" hidden>还没有作品。上传作品包，或让 Agent 生成草稿。</p>
-              <div class="library-list" id="library-list"></div>
-            </section>
-  
-            <section class="panel slots-panel" aria-labelledby="slots-title">
-              <h2 id="slots-title" class="panel-title">桌面槽位</h2>
-              <p class="panel-hint">在 Scriptable 小组件的参数栏填入相同的槽位名。</p>
-              <div class="slots-list" id="slots-list"></div>
-              <form class="new-slot-form" id="new-slot-form" novalidate>
-                <input id="slot-input" class="input slot-input" type="text" placeholder="槽位名，如 home-1" aria-label="槽位名，如 home-1" autocomplete="off" autocapitalize="off" spellcheck="false" pattern="[A-Za-z0-9_\-]{1,64}">
-                <button type="submit" class="btn btn-secondary" id="create-slot-button" disabled>新建槽位</button>
-              </form>
-              <button type="button" class="btn btn-primary btn-block" id="apply-slot-button" disabled>应用到槽位</button>
-              <p class="message message-success" id="slot-notice" role="status" hidden></p>
-              <p class="message message-error" id="slot-error" role="alert" hidden></p>
-            </section>
+      <main class="main">
+        <section class="auth-view" id="auth-view">
+          <div class="auth-art" aria-hidden="true">
+            <div class="auth-tile auth-tile-large">
+              <span class="auth-tile-line auth-tile-line-h"></span>
+              <span class="auth-tile-line auth-tile-line-v"></span>
+              <span class="auth-tile-bar auth-tile-bar-a"></span>
+              <span class="auth-tile-bar auth-tile-bar-b"></span>
+            </div>
+            <div class="auth-tile auth-tile-medium">
+              <span class="auth-tile-bar auth-tile-bar-c"></span>
+              <span class="auth-tile-bar auth-tile-bar-d"></span>
+            </div>
+            <div class="auth-tile auth-tile-small">
+              <span class="auth-tile-dot"></span>
+            </div>
           </div>
 
-          <section class="panel editor-panel" aria-labelledby="editor-title">
-            <div class="editor-head">
-              <div class="editor-heading">
-                <h2 id="editor-title" class="panel-title">编辑器</h2>
-                <div class="draft-meta" id="draft-meta"></div>
-              </div>
-              <div class="save-cluster">
-                <span class="message message-success inline-message" id="save-notice" role="status" hidden></span>
-                <span class="message message-error inline-message" id="save-error" role="alert" hidden></span>
-                <button type="button" class="btn btn-primary" id="save-version-button" disabled>存为新版本</button>
-              </div>
+          <div class="auth-card">
+            <h2 class="auth-title" id="auth-title">管理令牌</h2>
+            <form class="token-form" id="auth-form" novalidate>
+              <input
+                id="token-input"
+                class="input token-input"
+                type="password"
+                name="token"
+                autocomplete="off"
+                autocapitalize="off"
+                spellcheck="false"
+                aria-labelledby="auth-title"
+                aria-describedby="auth-error"
+              />
+              <button type="submit" class="btn btn-primary" id="connect-button" disabled>
+                连接
+              </button>
+            </form>
+            <p class="message message-info" id="auth-status" role="status" hidden>正在加载…</p>
+            <p class="message message-error" id="auth-error" role="alert" hidden></p>
+          </div>
+        </section>
+
+        <section class="workspace" id="workspace" hidden>
+          <p
+            class="message message-info workspace-status"
+            id="workspace-loading"
+            role="status"
+            hidden
+          >
+            正在加载…
+          </p>
+          <p
+            class="message message-error workspace-status"
+            id="workspace-error"
+            role="alert"
+            hidden
+          ></p>
+
+          <div class="workspace-grid">
+            <div class="rail-left">
+              <section class="panel library-panel" aria-labelledby="library-title">
+                <div class="panel-head">
+                  <h2 id="library-title" class="panel-title">作品库</h2>
+                  <button type="button" class="btn btn-secondary btn-small" id="upload-button">
+                    上传作品包
+                  </button>
+                  <input
+                    type="file"
+                    id="upload-input"
+                    class="visually-hidden"
+                    accept=".json,application/json"
+                    tabindex="-1"
+                    aria-hidden="true"
+                  />
+                </div>
+                <p class="message message-error" id="upload-error" role="alert" hidden></p>
+                <p class="empty-state" id="library-empty" hidden>
+                  还没有作品。上传作品包，或让 Agent 生成草稿。
+                </p>
+                <div class="library-list" id="library-list"></div>
+              </section>
+
+              <section class="panel slots-panel" aria-labelledby="slots-title">
+                <h2 id="slots-title" class="panel-title">桌面槽位</h2>
+                <p class="panel-hint">在 Scriptable 小组件的参数栏填入相同的槽位名。</p>
+                <div class="slots-list" id="slots-list"></div>
+                <form class="new-slot-form" id="new-slot-form" novalidate>
+                  <input
+                    id="slot-input"
+                    class="input slot-input"
+                    type="text"
+                    placeholder="槽位名，如 home-1"
+                    aria-label="槽位名，如 home-1"
+                    autocomplete="off"
+                    autocapitalize="off"
+                    spellcheck="false"
+                    pattern="[A-Za-z0-9_\-]{1,64}"
+                  />
+                  <button type="submit" class="btn btn-secondary" id="create-slot-button" disabled>
+                    新建槽位
+                  </button>
+                </form>
+                <button
+                  type="button"
+                  class="btn btn-primary btn-block"
+                  id="apply-slot-button"
+                  disabled
+                >
+                  应用到槽位
+                </button>
+                <p class="message message-success" id="slot-notice" role="status" hidden></p>
+                <p class="message message-error" id="slot-error" role="alert" hidden></p>
+              </section>
             </div>
 
-            <div class="preview-region">
-              <div class="stage-viewport" id="stage-viewport">
-                <div class="stage-empty" id="stage-empty" aria-hidden="true">
-                  <span class="stage-empty-tile stage-empty-tile-a"></span>
-                  <span class="stage-empty-tile stage-empty-tile-b"></span>
-                  <span class="stage-empty-tile stage-empty-tile-c"></span>
+            <section class="panel editor-panel" aria-labelledby="editor-title">
+              <div class="editor-head">
+                <div class="editor-heading">
+                  <h2 id="editor-title" class="panel-title">编辑器</h2>
+                  <div class="draft-meta" id="draft-meta"></div>
                 </div>
-                <div class="stage-loading" id="stage-loading" hidden>
-                  <span class="spinner" aria-hidden="true"></span>
-                  <span>正在加载…</span>
-                </div>
-                <div class="canvas-wrap" id="canvas-wrap" hidden>
-                  <img id="preview-image" class="preview-image" alt="" hidden>
-                  <div class="guide-layer" id="guide-layer" hidden><div class="safe-box"></div></div>
-                  <div class="bleed-ring" id="bleed-ring" hidden></div>
-                </div>
-              </div>
-
-              <div class="preview-toolbar">
-                <div class="segmented" role="group">
-                  <button type="button" class="segment" data-family="small" aria-pressed="false" disabled>小号</button>
-                  <button type="button" class="segment" data-family="medium" aria-pressed="false" disabled>中号</button>
-                  <button type="button" class="segment" data-family="large" aria-pressed="false" disabled>大号</button>
-                </div>
-                <button type="button" class="btn btn-secondary" id="preview-button" disabled>试画</button>
-                <label class="toggle">
-                  <input type="checkbox" id="show-guides">
-                  <span class="toggle-track" aria-hidden="true"></span>
-                  <span>显示辅助线</span>
-                </label>
-                <div class="guide-legend" id="guide-legend">
-                  <span class="legend-item"><span class="legend-swatch swatch-safe" aria-hidden="true"></span>安全线</span>
-                  <span class="legend-item"><span class="legend-swatch swatch-bleed" aria-hidden="true"></span>出血线</span>
+                <div class="save-cluster">
+                  <span
+                    class="message message-success inline-message"
+                    id="save-notice"
+                    role="status"
+                    hidden
+                  ></span>
+                  <span
+                    class="message message-error inline-message"
+                    id="save-error"
+                    role="alert"
+                    hidden
+                  ></span>
+                  <button type="button" class="btn btn-primary" id="save-version-button" disabled>
+                    存为新版本
+                  </button>
                 </div>
               </div>
 
-              <p class="message message-error" id="preview-error" role="alert" hidden></p>
-              <p class="guide-hint">重要文字建议放在安全线内，画布外的内容会被裁切。</p>
-            </div>
+              <div class="preview-region">
+                <div class="stage-viewport" id="stage-viewport">
+                  <div class="stage-empty" id="stage-empty" aria-hidden="true">
+                    <span class="stage-empty-tile stage-empty-tile-a"></span>
+                    <span class="stage-empty-tile stage-empty-tile-b"></span>
+                    <span class="stage-empty-tile stage-empty-tile-c"></span>
+                  </div>
+                  <div class="stage-loading" id="stage-loading" hidden>
+                    <span class="spinner" aria-hidden="true"></span>
+                    <span>正在加载…</span>
+                  </div>
+                  <div class="canvas-wrap" id="canvas-wrap" hidden>
+                    <img id="preview-image" class="preview-image" alt="" hidden />
+                    <div class="guide-layer" id="guide-layer" hidden>
+                      <div class="safe-box"></div>
+                    </div>
+                    <div class="bleed-ring" id="bleed-ring" hidden></div>
+                  </div>
+                </div>
 
-            <section class="params-panel" aria-labelledby="params-title">
-              <h3 class="subheading" id="params-title">参数</h3>
-              <div class="params-grid" id="params-fields"></div>
+                <div class="preview-toolbar">
+                  <div class="segmented" role="group">
+                    <button
+                      type="button"
+                      class="segment"
+                      data-family="small"
+                      aria-pressed="false"
+                      disabled
+                    >
+                      小号
+                    </button>
+                    <button
+                      type="button"
+                      class="segment"
+                      data-family="medium"
+                      aria-pressed="false"
+                      disabled
+                    >
+                      中号
+                    </button>
+                    <button
+                      type="button"
+                      class="segment"
+                      data-family="large"
+                      aria-pressed="false"
+                      disabled
+                    >
+                      大号
+                    </button>
+                  </div>
+                  <button type="button" class="btn btn-secondary" id="preview-button" disabled>
+                    试画
+                  </button>
+                  <label class="toggle">
+                    <input type="checkbox" id="show-guides" />
+                    <span class="toggle-track" aria-hidden="true"></span>
+                    <span>显示辅助线</span>
+                  </label>
+                  <div class="guide-legend" id="guide-legend">
+                    <span class="legend-item"
+                      ><span class="legend-swatch swatch-safe" aria-hidden="true"></span
+                      >安全线</span
+                    >
+                    <span class="legend-item"
+                      ><span class="legend-swatch swatch-bleed" aria-hidden="true"></span
+                      >出血线</span
+                    >
+                  </div>
+                </div>
+
+                <p class="message message-error" id="preview-error" role="alert" hidden></p>
+                <p class="guide-hint">重要文字建议放在安全线内，画布外的内容会被裁切。</p>
+              </div>
+
+              <section class="params-panel" aria-labelledby="params-title">
+                <h3 class="subheading" id="params-title">参数</h3>
+                <div class="params-grid" id="params-fields"></div>
+              </section>
+
+              <section class="source-panel">
+                <button
+                  type="button"
+                  class="btn btn-secondary btn-small"
+                  id="edit-source-button"
+                  disabled
+                >
+                  编辑源码
+                </button>
+                <div class="source-editor" id="source-editor" hidden>
+                  <textarea
+                    id="source-input"
+                    class="input code-input"
+                    aria-label="编辑源码"
+                    spellcheck="false"
+                    autocapitalize="off"
+                    autocomplete="off"
+                    wrap="off"
+                  ></textarea>
+                  <p class="message message-error" id="source-error" role="alert" hidden></p>
+                  <div class="source-actions">
+                    <button type="button" class="btn btn-primary btn-small" id="source-save-button">
+                      保存
+                    </button>
+                    <button
+                      type="button"
+                      class="btn btn-secondary btn-small"
+                      id="source-cancel-button"
+                    >
+                      取消
+                    </button>
+                  </div>
+                </div>
+              </section>
             </section>
 
-            <section class="source-panel">
-              <button type="button" class="btn btn-secondary btn-small" id="edit-source-button" disabled>编辑源码</button>
-              <div class="source-editor" id="source-editor" hidden>
-                <textarea id="source-input" class="input code-input" aria-label="编辑源码" spellcheck="false" autocapitalize="off" autocomplete="off" wrap="off"></textarea>
-                <p class="message message-error" id="source-error" role="alert" hidden></p>
-                <div class="source-actions">
-                  <button type="button" class="btn btn-primary btn-small" id="source-save-button">保存</button>
-                  <button type="button" class="btn btn-secondary btn-small" id="source-cancel-button">取消</button>
-                </div>
-              </div>
+            <section class="panel agent-panel" aria-labelledby="agent-title">
+              <h2 id="agent-title" class="panel-title">Agent 创作</h2>
+              <textarea
+                id="agent-prompt"
+                class="input prompt-input"
+                aria-label="Agent 创作"
+                placeholder="例如：画一张日落卡片，暖橙色背景，时间用大字靠左排。"
+                rows="3"
+              ></textarea>
+              <button type="button" class="btn btn-primary btn-block" id="generate-button" disabled>
+                生成草稿
+              </button>
+              <p class="message message-info" id="generate-loading" role="status" hidden>
+                正在生成草稿…
+              </p>
+              <p class="message message-success" id="generate-notice" role="status" hidden></p>
+              <p class="message message-error" id="generate-error" role="alert" hidden></p>
             </section>
-          </section>
-
-          <section class="panel agent-panel" aria-labelledby="agent-title">
-            <h2 id="agent-title" class="panel-title">Agent 创作</h2>
-            <textarea id="agent-prompt" class="input prompt-input" aria-label="Agent 创作" placeholder="例如：画一张日落卡片，暖橙色背景，时间用大字靠左排。" rows="3"></textarea>
-            <button type="button" class="btn btn-primary btn-block" id="generate-button" disabled>生成草稿</button>
-            <p class="message message-info" id="generate-loading" role="status" hidden>正在生成草稿…</p>
-            <p class="message message-success" id="generate-notice" role="status" hidden></p>
-            <p class="message message-error" id="generate-error" role="alert" hidden></p>
-          </section>
-        </div>
-      </section>
-    </main>
-  </div>
-</body>
+          </div>
+        </section>
+      </main>
+    </div>
+  </body>
 </html>
