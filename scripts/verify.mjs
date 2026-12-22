@@ -1,32 +1,21 @@
 import { spawnSync } from "node:child_process";
-import { readdirSync } from "node:fs";
+import fs from "node:fs";
 import path from "node:path";
+import git from "isomorphic-git";
 
 const root = path.resolve(import.meta.dirname, "..");
-const sourceDirs = ["year-progress", "protocol", "scriptable", "web", "server", "scripts"];
+const sourceDirs = new Set(["year-progress", "protocol", "scriptable", "web", "server", "scripts"]);
 const sourceExtensions = new Set([".js", ".mjs", ".cjs"]);
 const skippedDirs = new Set(["node_modules", ".git", ".cindy-worktrees"]);
+const testFilePattern = /^test\/[^/]+\.test\.mjs$/;
 
-function collectSourceFiles(relativeDir) {
-  const absoluteDir = path.join(root, relativeDir);
-  let entries;
-  try {
-    entries = readdirSync(absoluteDir, { withFileTypes: true });
-  } catch (error) {
-    if (error.code === "ENOENT") return [];
-    throw error;
-  }
+const trackedFiles = await git.listFiles({ fs, dir: root });
 
-  const files = [];
-  for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
-    const relativePath = path.join(relativeDir, entry.name);
-    if (entry.isDirectory()) {
-      if (!skippedDirs.has(entry.name)) files.push(...collectSourceFiles(relativePath));
-    } else if (entry.isFile() && sourceExtensions.has(path.extname(entry.name))) {
-      files.push(relativePath);
-    }
-  }
-  return files;
+function isSourceFile(file) {
+  const parts = file.split("/");
+  return sourceDirs.has(parts[0])
+    && !parts.some((part) => skippedDirs.has(part))
+    && sourceExtensions.has(path.posix.extname(file));
 }
 
 function runNode(args) {
@@ -39,7 +28,7 @@ function runNode(args) {
   return result.status;
 }
 
-const sourceFiles = sourceDirs.flatMap(collectSourceFiles);
+const sourceFiles = trackedFiles.filter(isSourceFile).sort();
 const failures = [];
 console.log(`verify: checking syntax of ${sourceFiles.length} source file(s)`);
 for (const file of sourceFiles) {
@@ -53,15 +42,7 @@ if (failures.length > 0) {
 }
 console.log(`verify: syntax check passed for ${sourceFiles.length} file(s)`);
 
-let testFiles = [];
-try {
-  testFiles = readdirSync(path.join(root, "test"), { withFileTypes: true })
-    .filter((entry) => entry.isFile() && entry.name.endsWith(".test.mjs"))
-    .map((entry) => path.join("test", entry.name))
-    .sort();
-} catch (error) {
-  if (error.code !== "ENOENT") throw error;
-}
+const testFiles = trackedFiles.filter((file) => testFilePattern.test(file)).sort();
 
 if (testFiles.length === 0) {
   console.log("verify: no test/*.test.mjs files found; no tests run");

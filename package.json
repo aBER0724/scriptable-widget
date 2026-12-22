@@ -13,5 +13,8 @@
     "@resvg/resvg-js": "^2.6.2",
     "ajv": "^8.20.0",
     "saxes": "^6.0.0"
+  },
+  "devDependencies": {
+    "isomorphic-git": "^1.45.16"
   }
 }
