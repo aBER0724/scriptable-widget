@@ -43,13 +43,14 @@ function releaseFailedResponse(response, controller) {
   controller.abort()
 }
 
-async function readLimitedText(response, timeoutPromise) {
+async function readLimitedText(response, timeoutPromise, controller) {
   if (!response.body || typeof response.body.getReader !== "function") {
     const text = await Promise.race([response.text(), timeoutPromise])
     if (typeof text !== "string") {
       throw new GenerateError(502, "MODEL_PARSE_ERROR", "Model response body is not text")
     }
     if (new TextEncoder().encode(text).length > MAX_RESPONSE_BYTES) {
+      controller.abort()
       throw new GenerateError(
         502,
         "MODEL_RESPONSE_TOO_LARGE",
@@ -72,6 +73,7 @@ async function readLimitedText(response, timeoutPromise) {
       }
       total += chunk.value.byteLength
       if (total > MAX_RESPONSE_BYTES) {
+        controller.abort()
         throw new GenerateError(
           502,
           "MODEL_RESPONSE_TOO_LARGE",
@@ -82,8 +84,12 @@ async function readLimitedText(response, timeoutPromise) {
     }
     return text + decoder.decode()
   } finally {
-    if (!finished) await reader.cancel().catch(() => undefined)
-    reader.releaseLock()
+    if (finished) {
+      reader.releaseLock()
+    } else {
+      controller.abort()
+      reader.cancel().catch(() => undefined)
+    }
   }
 }
 
@@ -171,7 +177,7 @@ export function createGenerator(options = {}) {
           `Model endpoint returned HTTP ${response.status}`
         )
       }
-      const text = await readLimitedText(response, timeoutPromise)
+      const text = await readLimitedText(response, timeoutPromise, controller)
       let envelope
       try {
         envelope = JSON.parse(text)
