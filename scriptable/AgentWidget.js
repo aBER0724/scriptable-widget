@@ -401,12 +401,14 @@ function writePendingCache(fm, location, context, snapshot) {
   }
 }
 
-function readDisplayCache(fm, location, context) {
+function readDisplayState(fm, location, context) {
   const cached = readCache(fm, location, context)
   const pending = readPendingCache(fm, location, context)
-  if (pending && (!cached || pending.revision > cached.revision)) return pending
+  if (pending && (!cached || pending.revision > cached.revision)) {
+    return { entry: pending, pending: true }
+  }
   if (pending) removePendingCache(fm, location)
-  return cached
+  return { entry: cached, pending: false }
 }
 
 function describeError(error, cached) {
@@ -643,7 +645,7 @@ async function main() {
   try {
     fm = FileManager.local()
     location = getCacheLocation(fm, context)
-    cached = readDisplayCache(fm, location, context)
+    cached = readDisplayState(fm, location, context).entry
   } catch (error) {
     console.error("Agent Widget: cache access failed", error)
     cached = null
@@ -656,7 +658,7 @@ async function main() {
   } catch (error) {
     if (!(error instanceof WidgetError)) throw error
     if (fm && location) {
-      const latestCached = readDisplayCache(fm, location, context)
+      const latestCached = readDisplayState(fm, location, context).entry
       if (latestCached) cached = latestCached
     }
     errorInfo = describeError(error, cached)
@@ -673,20 +675,19 @@ async function main() {
     if (fm && location) {
       if (!writeCache(fm, location, context, snapshot)) {
         cacheWriteFailed = true
-        const available = readDisplayCache(fm, location, context)
+        const available = readDisplayState(fm, location, context).entry
         if (!available || snapshot.revision > available.revision) {
           writePendingCache(fm, location, context, snapshot)
         }
-      } else {
-        const pending = readPendingCache(fm, location, context)
-        if (pending && snapshot.revision >= pending.revision) removePendingCache(fm, location)
       }
     } else {
       cacheWriteFailed = true
     }
-    const latest = fm && location ? readDisplayCache(fm, location, context) : null
-    const renderSnapshot = latest && latest.revision > snapshot.revision ? latest : snapshot
-    if (cacheWriteFailed) {
+    const display =
+      fm && location ? readDisplayState(fm, location, context) : { entry: null, pending: false }
+    const renderSnapshot =
+      display.entry && display.entry.revision > snapshot.revision ? display.entry : snapshot
+    if (cacheWriteFailed || display.pending) {
       renderErrorState(
         widget,
         { title: COPY.syncFailed, detail: null },

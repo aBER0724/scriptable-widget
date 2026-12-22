@@ -426,6 +426,10 @@ test("latest displayed image survives a failed write before stale responses arri
     shownAfterRev4,
     "rev2 must not replace shown rev4"
   )
+  assert.ok(
+    collectTexts(result2.widget).includes(COPY.syncFailed),
+    "rev2 success must keep sync failure hint while rev4 is still pending"
+  )
 
   pending.get("B").resolve(
     snapshotResponse(
@@ -442,6 +446,10 @@ test("latest displayed image survives a failed write before stale responses arri
     renderedImageBuffer(result3.widget),
     shownAfterRev4,
     "rev3 must not replace shown rev4"
+  )
+  assert.ok(
+    collectTexts(result3.widget).includes(COPY.syncFailed),
+    "rev3 success must keep sync failure hint while rev4 is still pending"
   )
   assert.deepEqual(
     host
@@ -517,6 +525,7 @@ test("latest displayed image survives a failed write before stale responses arri
     )
   const caughtUp = await host.run(options)
   assert.deepEqual(renderedImageBuffer(caughtUp.widget), image4)
+  assert.equal(collectTexts(caughtUp.widget).includes(COPY.syncFailed), false)
   assert.equal(latestCacheEntry(host).parsed.revision, 4)
   assert.equal(
     [...host.files.keys()].filter(
@@ -525,4 +534,14 @@ test("latest displayed image survives a failed write before stale responses arri
     ).length,
     0
   )
+
+  host.requestHandler = async () => {
+    throw new Error("offline")
+  }
+  const offlineAfterCatchUp = await host.run(options)
+  assert.deepEqual(renderedImageBuffer(offlineAfterCatchUp.widget), image4)
+  const afterCatchUpTexts = collectTexts(offlineAfterCatchUp.widget)
+  assert.ok(afterCatchUpTexts.includes(COPY.offline))
+  assert.ok(afterCatchUpTexts.includes(COPY.showingCached))
+  assert.equal(afterCatchUpTexts.includes(COPY.syncFailed), false)
 })
