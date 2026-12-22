@@ -143,6 +143,19 @@ function escapeXmlText(value) {
   return value.replace(/[&<>"']/g, (character) => XML_ESCAPES[character]);
 }
 
+function unicodeLength(value) {
+  return Array.from(value).length;
+}
+
+function substituteText(text, values) {
+  return text.replace(PLACEHOLDER_PATTERN, (_match, key) => {
+    if (!Object.hasOwn(values, key)) {
+      fail(`missing value for placeholder: ${key}`);
+    }
+    return values[key];
+  });
+}
+
 function fail(message) {
   throw new Error(`Invalid SVG: ${message}`);
 }
@@ -207,7 +220,12 @@ function validateAttributeValue(elementName, attributeName, value, ids, refs) {
   }
 }
 
-function validateSvg(svg, sizes, defaults, { checkPlaceholders }) {
+function validateSvg(
+  svg,
+  sizes,
+  defaults,
+  { checkPlaceholders, substitute = null },
+) {
   if (typeof svg !== "string" || svg.length === 0) {
     fail("SVG must be a non-empty string");
   }
@@ -220,6 +238,7 @@ function validateSvg(svg, sizes, defaults, { checkPlaceholders }) {
   const stack = [];
   const ids = new Set();
   const refs = [];
+  const parts = substitute === null ? null : [];
   let elementCount = 0;
   let attributeCount = 0;
   let rootClosed = false;
@@ -294,6 +313,13 @@ function validateSvg(svg, sizes, defaults, { checkPlaceholders }) {
       }
     }
 
+    if (parts) {
+      parts.push(`<${name}`);
+      for (const [attributeName, value] of entries) {
+        parts.push(` ${attributeName}="${escapeXmlText(value)}"`);
+      }
+      parts.push(">");
+    }
     stack.push(name);
   });
 
@@ -304,24 +330,32 @@ function validateSvg(svg, sizes, defaults, { checkPlaceholders }) {
     if (insideText) {
       if (current !== "text" && current !== "tspan") {
         if (text.trim() !== "") fail(`text is not allowed directly inside <${current}>`);
+        if (parts) parts.push(escapeXmlText(text));
         return;
       }
       if (checkPlaceholders) validatePlaceholders(text, defaults);
+      if (parts) {
+        const renderedText = substitute === null ? text : substituteText(text, substitute);
+        parts.push(escapeXmlText(renderedText));
+      }
       return;
     }
     if (current === "title" || current === "desc") {
       if (checkPlaceholders && (text.includes("{{") || text.includes("}}"))) {
         fail(`placeholders are only allowed in <text> or <tspan>`);
       }
+      if (parts) parts.push(escapeXmlText(text));
       return;
     }
     if (text.trim() !== "") {
       fail(`text content is not allowed inside <${current ?? "svg"}>`);
     }
+    if (parts) parts.push(escapeXmlText(text));
   });
 
   parser.on("closetag", () => {
-    stack.pop();
+    const name = stack.pop();
+    if (parts) parts.push(`</${name}>`);
     if (stack.length === 0) rootClosed = true;
   });
 
@@ -336,6 +370,7 @@ function validateSvg(svg, sizes, defaults, { checkPlaceholders }) {
   for (const reference of refs) {
     if (!ids.has(reference)) fail(`url() references unknown id: ${reference}`);
   }
+  return parts === null ? undefined : parts.join("");
 }
 
 export function validateWidget(widget) {
@@ -349,8 +384,13 @@ export function validateWidget(widget) {
     throw new Error(`Invalid widget structure: ${details}`);
   }
   for (const [family, svg] of Object.entries(widget.views)) {
-    validateSvg(svg, CANVAS_SIZES[family], widget.defaults, {
+    const sizes = CANVAS_SIZES[family];
+    const renderedDefault = validateSvg(svg, sizes, widget.defaults, {
       checkPlaceholders: true,
+      substitute: widget.defaults,
+    });
+    validateSvg(renderedDefault, sizes, widget.defaults, {
+      checkPlaceholders: false,
     });
   }
   return widget;
@@ -379,7 +419,7 @@ export function renderWidget(widget, family, params = {}) {
     if (typeof value !== "string") {
       throw new Error(`Invalid params: parameter "${key}" must be a string`);
     }
-    if (value.length > MAX_PARAM_VALUE_LENGTH) {
+    if (unicodeLength(value) > MAX_PARAM_VALUE_LENGTH) {
       throw new Error(
         `Invalid params: parameter "${key}" exceeds ${MAX_PARAM_VALUE_LENGTH} characters`,
       );
@@ -389,9 +429,10 @@ export function renderWidget(widget, family, params = {}) {
 
   const sizes = CANVAS_SIZES[family];
   const template = widget.views[family];
-  const svg = template.replace(PLACEHOLDER_PATTERN, (_match, key) =>
-    escapeXmlText(values[key]),
-  );
+  const svg = validateSvg(template, sizes, widget.defaults, {
+    checkPlaceholders: true,
+    substitute: values,
+  });
   validateSvg(svg, sizes, widget.defaults, { checkPlaceholders: false });
 
   const resvg = new Resvg(svg, {

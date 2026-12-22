@@ -12,6 +12,50 @@ const EXPECTED_SIZES = {
 
 const FONT = 'font-family="sans-serif"';
 
+const XML_ESCAPES = {
+  "&": "&amp;",
+  "<": "&lt;",
+  ">": "&gt;",
+  '"': "&quot;",
+  "'": "&apos;",
+};
+
+function escapeXml(value) {
+  return value.replace(/[&<>"']/g, (character) => XML_ESCAPES[character]);
+}
+
+function textTemplateSvg(content) {
+  return makeSvg(
+    160,
+    160,
+    `<rect x="0" y="0" width="160" height="160" fill="#111111"/><text x="12" y="80" ${FONT} font-size="24" fill="#ffffff">${content}</text>`,
+  );
+}
+
+function textTemplateWidget(defaults) {
+  return smallWidget(textTemplateSvg("{{label}}"), defaults);
+}
+
+function literalTextPng(value) {
+  return renderWidget(
+    smallWidget(textTemplateSvg(escapeXml(value))),
+    "small",
+  );
+}
+
+function backgroundOnlyPng() {
+  return renderWidget(
+    smallWidget(
+      makeSvg(
+        160,
+        160,
+        '<rect x="0" y="0" width="160" height="160" fill="#111111"/>',
+      ),
+    ),
+    "small",
+  );
+}
+
 function loadExample(name) {
   return JSON.parse(
     readFileSync(new URL(`../examples/${name}.json`, import.meta.url), "utf8"),
@@ -152,25 +196,78 @@ test("renderWidget applies params only as escaped text", () => {
   assert.equal(renderWidget(widget, "medium", {}), base);
   assert.equal(renderWidget(widget, "medium", { title: "暮色" }), base);
 
-  const textWidget = smallWidget(
-    makeSvg(
-      160,
-      160,
-      `<rect x="0" y="0" width="160" height="160" fill="#111111"/><text x="12" y="80" ${FONT} font-size="12" fill="#ffffff">{{label}}</text>`,
-    ),
-    { label: "A & B" },
-  );
+  const textWidget = textTemplateWidget({ label: "Hello" });
   validateWidget(textWidget);
-  const normal = renderWidget(textWidget, "small");
-  assert.equal(pngInfo(normal).width, 320);
+  const defaultPng = renderWidget(textWidget, "small");
+  assert.equal(defaultPng, literalTextPng("Hello"));
+  assert.notEqual(defaultPng, backgroundOnlyPng());
+  assert.notEqual(defaultPng, literalTextPng("Other"));
 
-  const special = renderWidget(textWidget, "small", {
-    label: `</text><script>alert(1)</script> & " ' {{label}}`,
+  const specialValue = `</text><script>alert(1)</script> & " ' < >`;
+  const specialPng = renderWidget(textWidget, "small", {
+    label: specialValue,
   });
-  const specialInfo = pngInfo(special);
+  const specialInfo = pngInfo(specialPng);
   assert.equal(specialInfo.width, 320);
   assert.equal(specialInfo.height, 320);
-  assert.equal(renderWidget(textWidget, "small", { label: "{{label}}" }).length > 0, true);
+  assert.equal(specialPng, literalTextPng(specialValue));
+  assert.notEqual(specialPng, defaultPng);
+  assert.equal(renderWidget(textWidget, "small", { label: "Hello" }), defaultPng);
+  assert.equal(
+    pngInfo(renderWidget(textWidget, "small", { label: "{{label}}" })).width,
+    320,
+  );
+});
+
+test("validateWidget rejects defaults that cannot render", () => {
+  const control = textTemplateWidget({ label: "bad\u0000text" });
+  assert.throws(() => validateWidget(control), /Invalid SVG/);
+  assert.throws(() => renderWidget(control, "small"), /Invalid SVG/);
+
+  const prefix = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 160"><text x="12" y="80" ${FONT} font-size="12">{{label}}</text>`;
+  const suffix = "</svg>";
+  const padding = " ".repeat(
+    65536 - Buffer.byteLength(prefix) - Buffer.byteLength(suffix) - 20,
+  );
+  const oversized = smallWidget(`${prefix}${padding}${suffix}`, {
+    label: "x".repeat(512),
+  });
+  assert.ok(Buffer.byteLength(oversized.views.small) < 65536);
+  assert.throws(() => validateWidget(oversized), /exceeds 65536 bytes/);
+  assert.throws(() => renderWidget(oversized, "small"), /exceeds 65536 bytes/);
+});
+
+test("placeholders formed by XML character references are substituted", () => {
+  const encoded = smallWidget(
+    textTemplateSvg("&#123;&#123;label&#125;&#125;"),
+    { label: "Hello" },
+  );
+  assert.equal(validateWidget(encoded), encoded);
+  assert.equal(renderWidget(encoded, "small"), literalTextPng("Hello"));
+
+  const partiallyEncoded = smallWidget(textTemplateSvg("{{ti&#116;le}}"), {
+    title: "Hello",
+  });
+  assert.equal(validateWidget(partiallyEncoded), partiallyEncoded);
+  assert.equal(
+    renderWidget(partiallyEncoded, "small"),
+    literalTextPng("Hello"),
+  );
+});
+
+test("defaults and override values share the Unicode length limit", () => {
+  const longEmoji = "😀".repeat(512);
+  const widget = textTemplateWidget({ label: longEmoji });
+  assert.equal(validateWidget(widget), widget);
+  const base = renderWidget(widget, "small");
+  assert.equal(pngInfo(base).width, 320);
+  assert.equal(renderWidget(widget, "small", { label: longEmoji }), base);
+  assert.throws(
+    () => renderWidget(widget, "small", { label: "😀".repeat(513) }),
+    /exceeds 512/,
+  );
+  const tooLongDefault = textTemplateWidget({ label: "😀".repeat(513) });
+  assert.throws(() => validateWidget(tooLongDefault), /Invalid widget structure/);
 });
 
 test("renderWidget rasterizes at 2x and crops to canvas bounds", () => {
