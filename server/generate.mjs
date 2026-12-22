@@ -1,15 +1,17 @@
+import { validateWidget as protocolValidateWidget } from "../protocol/index.mjs"
+
 const DEFAULT_TIMEOUT_MS = 15000
 const MAX_PROMPT_LENGTH = 2000
 const MAX_OUTPUT_TOKENS = 4096
 const MAX_RESPONSE_BYTES = 256 * 1024
-// Lazy path keeps the adapter importable while the protocol module is merged separately.
-const PROTOCOL_MODULE = ["..", "protocol", "index.mjs"].join("/")
 
 const SYSTEM_PROMPT =
   "You generate one Agent Widget v1 package. Reply with only a single JSON object, no markdown, no code fences, and no extra text. " +
   'The JSON schema is {"protocol":1,"id":"a-zA-Z0-9_- up to 64 chars","name":"non-empty string","views":{"small"?:SVG,"medium"?:SVG,"large"?:SVG},"defaults":{"param":"string"}} with no extra top-level fields. ' +
-  'views must contain at least one of small, medium, or large; each SVG must be a complete static SVG with viewBox="0 0 160 160" for small, "0 0 344 160" for medium, or "0 0 344 360" for large, and must not contain scripts, styles, event attributes, or external resources. ' +
-  "Parameter placeholders {{key}} may appear only in text content and must be declared in defaults."
+  'views must contain at least one of small (viewBox="0 0 160 160"), medium (viewBox="0 0 344 160"), or large (viewBox="0 0 344 360"); each value is a complete static SVG with xmlns="http://www.w3.org/2000/svg" and the exact viewBox for that size. ' +
+  "Text bindings: {{key}} placeholders are allowed only inside <text> or <tspan> text content, must match a key declared in defaults, and are replaced as escaped text; placeholders in attributes are forbidden. defaults values are strings up to 512 characters. " +
+  "Static SVG safety: no scripts, event attributes, style attributes, <style>, class, external resources, <image>, <foreignObject>, <use>, <a>, href, data:, DOCTYPE/entities, comments, CDATA, animation, or unsupported elements/attributes; use system fonts only and define every url(#id) target in the same view. " +
+  "The visual style, palette, composition, and typography are completely free; there is no template."
 
 export class GenerateError extends Error {
   constructor(status, code, message) {
@@ -18,16 +20,6 @@ export class GenerateError extends Error {
     this.status = status
     this.code = code
   }
-}
-
-async function validateWithProtocol(widget) {
-  let protocol
-  try {
-    protocol = await import(PROTOCOL_MODULE)
-  } catch {
-    throw new GenerateError(500, "VALIDATOR_UNAVAILABLE", "Widget validator is unavailable")
-  }
-  return protocol.validateWidget(widget)
 }
 
 function readEnv(env, name) {
@@ -39,6 +31,50 @@ function endpointFor(baseUrl) {
   return `${baseUrl.replace(/\/+$/, "")}/chat/completions`
 }
 
+async function readLimitedText(response, timeoutPromise) {
+  if (!response.body || typeof response.body.getReader !== "function") {
+    const text = await Promise.race([response.text(), timeoutPromise])
+    if (typeof text !== "string") {
+      throw new GenerateError(502, "MODEL_PARSE_ERROR", "Model response body is not text")
+    }
+    if (new TextEncoder().encode(text).length > MAX_RESPONSE_BYTES) {
+      throw new GenerateError(
+        502,
+        "MODEL_RESPONSE_TOO_LARGE",
+        `Model response exceeds ${MAX_RESPONSE_BYTES} bytes`
+      )
+    }
+    return text
+  }
+  const reader = response.body.getReader()
+  const decoder = new TextDecoder()
+  let total = 0
+  let text = ""
+  let finished = false
+  try {
+    while (true) {
+      const chunk = await Promise.race([reader.read(), timeoutPromise])
+      if (chunk.done) {
+        finished = true
+        break
+      }
+      total += chunk.value.byteLength
+      if (total > MAX_RESPONSE_BYTES) {
+        throw new GenerateError(
+          502,
+          "MODEL_RESPONSE_TOO_LARGE",
+          `Model response exceeds ${MAX_RESPONSE_BYTES} bytes`
+        )
+      }
+      text += decoder.decode(chunk.value, { stream: true })
+    }
+    return text + decoder.decode()
+  } finally {
+    if (!finished) await reader.cancel().catch(() => undefined)
+    reader.releaseLock()
+  }
+}
+
 export function createGenerator(options = {}) {
   const env = options.env ?? process.env
   const baseUrl = readEnv(env, "OPENAI_BASE_URL")
@@ -46,7 +82,7 @@ export function createGenerator(options = {}) {
   const apiKey = readEnv(env, "OPENAI_API_KEY")
   const configured = baseUrl.length > 0 && model.length > 0 && apiKey.length > 0
   const fetchImpl = options.fetchImpl ?? options.transport ?? globalThis.fetch
-  const validateWidget = options.validateWidget ?? validateWithProtocol
+  const validateWidget = options.validateWidget ?? protocolValidateWidget
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS
   if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
     throw new TypeError("timeoutMs must be a positive finite number")
@@ -122,17 +158,7 @@ export function createGenerator(options = {}) {
           `Model endpoint returned HTTP ${response.status}`
         )
       }
-      const text = await Promise.race([response.text(), timeoutPromise])
-      if (typeof text !== "string") {
-        throw new GenerateError(502, "MODEL_PARSE_ERROR", "Model response body is not text")
-      }
-      if (new TextEncoder().encode(text).length > MAX_RESPONSE_BYTES) {
-        throw new GenerateError(
-          502,
-          "MODEL_RESPONSE_TOO_LARGE",
-          `Model response exceeds ${MAX_RESPONSE_BYTES} bytes`
-        )
-      }
+      const text = await readLimitedText(response, timeoutPromise)
       let envelope
       try {
         envelope = JSON.parse(text)
@@ -162,8 +188,7 @@ export function createGenerator(options = {}) {
       }
       try {
         await validateWidget(widget)
-      } catch (error) {
-        if (error instanceof GenerateError) throw error
+      } catch {
         throw new GenerateError(
           502,
           "MODEL_INVALID_WIDGET",

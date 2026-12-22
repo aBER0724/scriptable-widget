@@ -1,6 +1,7 @@
 import test from "node:test"
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
+import http from "node:http"
 import { GenerateError, createGenerator } from "../server/generate.mjs"
 
 const ENV = Object.freeze({
@@ -8,6 +9,69 @@ const ENV = Object.freeze({
   OPENAI_MODEL: "widget-model",
   OPENAI_API_KEY: "sk-test-secret-key"
 })
+const DUSK = JSON.parse(readFileSync(new URL("../examples/dusk.json", import.meta.url), "utf8"))
+
+function assertSystemPrompt(content) {
+  assert.match(content, /v1/)
+  assert.match(content, /only/i)
+  assert.match(content, /JSON/)
+  assert.match(content, /protocol/i)
+  assert.match(content, /markdown/i)
+  assert.match(content, /code fences/i)
+  assert.match(content, /xmlns="http:\/\/www\.w3\.org\/2000\/svg"/)
+  assert.match(content, /viewBox="0 0 160 160"/)
+  assert.match(content, /viewBox="0 0 344 160"/)
+  assert.match(content, /viewBox="0 0 344 360"/)
+  assert.match(content, /\{\{key\}\}/)
+  assert.match(content, /<text>/)
+  assert.match(content, /<tspan>/)
+  assert.match(content, /defaults/)
+  assert.match(content, /static/i)
+  assert.match(content, /scripts/)
+  assert.match(content, /event attributes/)
+  assert.match(content, /external resources/)
+  assert.match(content, /visual style.*free/i)
+}
+
+function writeCompletion(res, content) {
+  res.writeHead(200, { "Content-Type": "application/json" })
+  res.end(JSON.stringify({ choices: [{ message: { content } }] }))
+}
+
+async function startLocalModel(handler) {
+  const requests = []
+  const server = http.createServer(async (req, res) => {
+    let raw = ""
+    for await (const chunk of req) raw += chunk
+    const request = {
+      method: req.method,
+      url: req.url,
+      headers: req.headers,
+      body: raw ? JSON.parse(raw) : null
+    }
+    requests.push(request)
+    try {
+      await handler(request, res)
+    } catch (error) {
+      if (!res.headersSent) res.writeHead(500)
+      res.end(String(error))
+    }
+  })
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve))
+  const address = server.address()
+  return {
+    baseUrl: `http://127.0.0.1:${address.port}/v1`,
+    requests,
+    async close() {
+      server.closeAllConnections()
+      await new Promise((resolve) => server.close(resolve))
+    }
+  }
+}
+
+function localEnv(baseUrl) {
+  return { OPENAI_BASE_URL: baseUrl, OPENAI_MODEL: "local-model", OPENAI_API_KEY: "local-test-key" }
+}
 
 function makeWidget(id = "draft-1") {
   return {
@@ -123,10 +187,7 @@ test("configured generator sends one bounded chat completion request and returns
   assert.equal(call.body.messages[0].role, "system")
   assert.equal(call.body.messages[1].role, "user")
   assert.equal(call.body.messages[1].content, "画一张日落卡片，暖橙色背景，时间用大字靠左排。")
-  assert.match(call.body.messages[0].content, /only/i)
-  assert.match(call.body.messages[0].content, /JSON/)
-  assert.match(call.body.messages[0].content, /protocol/i)
-  assert.match(call.body.messages[0].content, /markdown|code fence/i)
+  assertSystemPrompt(call.body.messages[0].content)
   assert.equal(Number.isInteger(call.body.max_tokens), true)
   assert.equal(call.body.max_tokens > 0, true)
   assert.equal(call.body.max_tokens <= 4096, true)
@@ -292,7 +353,90 @@ test("oversized model responses are rejected before validation", async () => {
   assert.equal(validatorCalls.length, 0)
 })
 
-test("generator source has no storage or filesystem dependency", () => {
+test("local OpenAI-compatible HTTP model uses default fetch and the real protocol validator", async (t) => {
+  const invalidSvg = {
+    ...DUSK,
+    views: {
+      ...DUSK.views,
+      small: DUSK.views.small.replace('viewBox="0 0 160 160"', 'viewBox="0 0 160 161"')
+    }
+  }
+  const server = await startLocalModel((request, res) => {
+    const prompt = request.body.messages[1].content
+    writeCompletion(res, JSON.stringify(prompt.includes("invalid-svg") ? invalidSvg : DUSK))
+  })
+  t.after(() => server.close())
+  const generator = createGenerator({ env: localEnv(server.baseUrl), timeoutMs: 2000 })
+  const result = await generator.generate("valid dusk widget")
+  assert.deepEqual(Object.keys(result), ["widget"])
+  assert.deepEqual(result.widget, DUSK)
+  await rejectsGenerate(generator.generate("invalid-svg dusk"), {
+    status: 502,
+    code: "MODEL_INVALID_WIDGET",
+    forbidden: ["local-test-key"]
+  })
+  assert.equal(server.requests.length, 2)
+  const request = server.requests[0]
+  assert.equal(request.method, "POST")
+  assert.equal(request.url, "/v1/chat/completions")
+  assert.equal(request.headers.authorization, "Bearer local-test-key")
+  assert.equal(request.body.model, "local-model")
+  assert.equal(request.body.messages.length, 2)
+  assert.equal(request.body.messages[1].content, "valid dusk widget")
+  assertSystemPrompt(request.body.messages[0].content)
+})
+
+test("local HTTP model timeout aborts the request and closes the connection", async (t) => {
+  let releaseClose
+  const closed = new Promise((resolve) => {
+    releaseClose = resolve
+  })
+  const server = await startLocalModel((...args) => {
+    args[1].on("close", releaseClose)
+  })
+  t.after(() => server.close())
+  const generator = createGenerator({ env: localEnv(server.baseUrl), timeoutMs: 40 })
+  await rejectsGenerate(generator.generate("slow model"), { status: 504, code: "GENERATE_TIMEOUT" })
+  await closed
+  assert.equal(server.requests.length, 1)
+})
+
+test("local HTTP model oversized stream is cancelled at the byte limit before it ends", async (t) => {
+  let chunksSent = 0
+  let releaseClose
+  const closed = new Promise((resolve) => {
+    releaseClose = resolve
+  })
+  const server = await startLocalModel((...args) => {
+    const res = args[1]
+    res.writeHead(200, { "Content-Type": "application/json" })
+    res.on("close", releaseClose)
+    const chunk = Buffer.alloc(64 * 1024, 120)
+    const pump = () => {
+      if (res.destroyed || chunksSent >= 2048) return
+      chunksSent += 1
+      if (res.write(chunk)) setImmediate(pump)
+      else res.once("drain", pump)
+    }
+    pump()
+  })
+  t.after(() => server.close())
+  const generator = createGenerator({ env: localEnv(server.baseUrl), timeoutMs: 1000 })
+  await rejectsGenerate(generator.generate("huge stream"), {
+    status: 502,
+    code: "MODEL_RESPONSE_TOO_LARGE"
+  })
+  await closed
+  assert.equal(server.requests.length, 1)
+  assert.ok(chunksSent < 256, `sent ${chunksSent} chunks before cancellation`)
+})
+
+test("generator uses the shared protocol validator and has no storage or filesystem dependency", () => {
   const source = readFileSync(new URL("../server/generate.mjs", import.meta.url), "utf8")
+  assert.match(
+    source,
+    /import\s*\{[^}]*validateWidget[^}]*\}\s*from\s*"\.\.\/protocol\/index\.mjs"/
+  )
+  assert.doesNotMatch(source, /PROTOCOL_MODULE|VALIDATOR_UNAVAILABLE/)
   assert.doesNotMatch(source, /node:fs|from "fs"|writeFile|appendFile|mkdir|store\.mjs/)
 })
