@@ -191,23 +191,13 @@ function decodedRawBoundaries(raw, decoded) {
     }
     if (code === 0x0d) {
       const nextCode = raw.charCodeAt(rawIndex + 1)
-      const rawLength = nextCode === 0x0a || nextCode === 0x85 ? 2 : 1
+      const rawLength = nextCode === 0x0a ? 2 : 1
       if (decodedIndex >= decoded.length || decoded[decodedIndex] !== "\n") {
         fail("line ending mapping mismatch")
       }
       boundaries[decodedIndex] = rawIndex
       decodedIndex += 1
       rawIndex += rawLength
-      boundaries[decodedIndex] = rawIndex
-      continue
-    }
-    if (code === 0x85 || code === 0x2028) {
-      if (decodedIndex >= decoded.length || decoded[decodedIndex] !== "\n") {
-        fail("line ending mapping mismatch")
-      }
-      boundaries[decodedIndex] = rawIndex
-      decodedIndex += 1
-      rawIndex += 1
       boundaries[decodedIndex] = rawIndex
       continue
     }

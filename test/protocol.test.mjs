@@ -267,6 +267,32 @@ test("minimal substitution does not inflate unrelated XML toward the 64 KiB limi
   assert.equal(pngInfo(renderWidget(encodedBound, "small", { label: "Yo" })).width, 320)
 })
 
+function assertEncodedTextMapping(suffix) {
+  const widget = smallWidget(textTemplateSvg(`&#123;&#123;label&#125;&#125;${suffix}`), {
+    label: "Hi"
+  })
+  assert.equal(validateWidget(widget), widget)
+  const png = renderWidget(widget, "small")
+  assert.equal(pngInfo(png).width, 320)
+  assert.equal(png, literalTextPng(`Hi${suffix}`))
+}
+
+test("text mapping preserves NEL (U+0085) per XML 1.0", () => {
+  assertEncodedTextMapping("\u0085tail")
+})
+
+test("text mapping preserves LS (U+2028) per XML 1.0", () => {
+  assertEncodedTextMapping("\u2028tail")
+})
+
+test("text mapping does not consume NEL after CR", () => {
+  assertEncodedTextMapping("\r\u0085tail")
+})
+
+test("text mapping keeps CRLF baseline normalization", () => {
+  assertEncodedTextMapping("\r\ntail")
+})
+
 test("defaults and override values share the Unicode length limit", () => {
   const longEmoji = "😀".repeat(512)
   const widget = textTemplateWidget({ label: longEmoji })
