@@ -1,4 +1,5 @@
 import { ApiError, createApi, parseSlot, parseWidget } from "./api.js"
+import { createRadialPreviewLoader } from "./radial-preview-loader.js"
 
 export { ApiError }
 
@@ -255,6 +256,21 @@ export function createStudio({ api = createApi(), showGuides = false } = {}) {
   let previewSeq = 0
   let generateSeq = 0
   const listeners = new Set()
+  const radialPreviews = createRadialPreviewLoader({
+    maxConcurrent: 2,
+    load: async (request) => {
+      const result = await api.preview(
+        request.token,
+        request.widget,
+        request.family,
+        request.params
+      )
+      if (!result || typeof result.image !== "string" || result.image === "") {
+        throw new TypeError("Radial preview response missing image")
+      }
+      return result.image
+    }
+  })
 
   function notify() {
     for (const listener of listeners) listener(state)
@@ -292,6 +308,7 @@ export function createStudio({ api = createApi(), showGuides = false } = {}) {
   function expireSession(authError = COPY.invalidToken) {
     token = null
     sessionEpoch++
+    radialPreviews.clear()
     previewSeq++
     draftEpoch++
     generateSeq++
@@ -304,6 +321,7 @@ export function createStudio({ api = createApi(), showGuides = false } = {}) {
   function disconnect() {
     token = null
     sessionEpoch++
+    radialPreviews.clear()
     previewSeq++
     draftEpoch++
     generateSeq++
@@ -391,6 +409,7 @@ export function createStudio({ api = createApi(), showGuides = false } = {}) {
     const candidate = String(rawToken ?? "").trim()
     if (!candidate) return false
     const epoch = ++sessionEpoch
+    radialPreviews.clear()
     previewSeq++
     draftEpoch++
     generateSeq++
@@ -507,6 +526,24 @@ export function createStudio({ api = createApi(), showGuides = false } = {}) {
       notify()
       return false
     }
+  }
+
+  async function loadRadialPreview(widgetId, version) {
+    if (state.connection !== "connected" || !token) return null
+    const entry = state.widgets.find(
+      (item) => item.widget.id === widgetId && item.version === version
+    )
+    if (!entry) return null
+    const family = pickFamily(entry.widget, "medium")
+    if (!family) return null
+    const widget = parseWidget(entry.widget)
+    if (!widget) return null
+    return radialPreviews.load(`${widgetId}@${version}:${family}`, {
+      token,
+      widget,
+      family,
+      params: effectiveParams(widget, {})
+    })
   }
 
   async function selectEntry(widgetId, version) {
@@ -911,6 +948,7 @@ export function createStudio({ api = createApi(), showGuides = false } = {}) {
     connect,
     disconnect,
     refresh,
+    loadRadialPreview,
     selectEntry,
     selectSlot,
     uploadWidgetText,

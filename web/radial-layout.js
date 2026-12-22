@@ -38,7 +38,7 @@ function normalizeOptions(options = {}) {
   return { cardWidth, cardHeight, gap, ringCount, ringStep }
 }
 
-function normalizeItemIds(items) {
+export function normalizeRadialItems(items) {
   if (!Array.isArray(items)) {
     throw new TypeError("items must be an array")
   }
@@ -93,58 +93,69 @@ function makeInstanceId(ring, index, sourceId) {
   return `r${ring}:i${index}:${sourceId}`
 }
 
+export function getRadialRingCapacity(ring) {
+  return SLOTS_PER_RING * ring
+}
+
+export function getRadialSlotAngle(ring, index) {
+  return (ring - 1) * RING_ANGLE_OFFSET + (index * 360) / getRadialRingCapacity(ring)
+}
+
+export function getRadialMetrics(options = {}) {
+  const { cardWidth, cardHeight, gap, ringStep } = normalizeOptions(options)
+  return { cardWidth, cardHeight, gap, ringStep }
+}
+
+export function createRadialItem(sourceIds, ring, index, metrics) {
+  const ordinal = ring === 0 ? 0 : 1 + (SLOTS_PER_RING / 2) * ring * (ring - 1) + index
+  const sourceId = sourceIds[ordinal % sourceIds.length]
+  if (ring === 0) {
+    return {
+      id: makeInstanceId(0, 0, sourceId),
+      sourceId,
+      x: 0,
+      y: 0,
+      width: metrics.cardWidth,
+      height: metrics.cardHeight,
+      rotation: 0,
+      ring: 0,
+      index: 0
+    }
+  }
+  const radius = metrics.ringStep * ring
+  const angleDegrees = getRadialSlotAngle(ring, index)
+  const angleRadians = (angleDegrees * Math.PI) / 180
+  return {
+    id: makeInstanceId(ring, index, sourceId),
+    sourceId,
+    x: Math.cos(angleRadians) * radius,
+    y: Math.sin(angleRadians) * radius,
+    width: metrics.cardWidth,
+    height: metrics.cardHeight,
+    rotation: normalizeDegrees(angleDegrees),
+    ring,
+    index
+  }
+}
+
 export function layoutRadialItems(items, options = {}) {
-  const ids = normalizeItemIds(items)
-  const {
-    cardWidth,
-    cardHeight,
-    ringCount: requestedRingCount,
-    ringStep
-  } = normalizeOptions(options)
+  const ids = normalizeRadialItems(items)
+  const { ringCount: requestedRingCount } = normalizeOptions(options)
+  const metrics = getRadialMetrics(options)
   const ringCount =
     requestedRingCount === undefined
       ? ids.length === 0
         ? 1
         : minimumRingCount(ids.length)
       : requestedRingCount
-  assertLayoutGeometry(ringStep, ringCount)
+  assertLayoutGeometry(metrics.ringStep, ringCount)
   if (ids.length === 0) return []
 
-  const laidOut = [
-    {
-      id: makeInstanceId(0, 0, ids[0]),
-      sourceId: ids[0],
-      x: 0,
-      y: 0,
-      width: cardWidth,
-      height: cardHeight,
-      rotation: 0,
-      ring: 0,
-      index: 0
-    }
-  ]
-
-  let ordinal = 1
+  const laidOut = [createRadialItem(ids, 0, 0, metrics)]
   for (let ring = 1; ring < ringCount; ring += 1) {
     const capacity = SLOTS_PER_RING * ring
-    const radius = ringStep * ring
-    const offsetDegrees = (ring - 1) * RING_ANGLE_OFFSET
     for (let index = 0; index < capacity; index += 1) {
-      const sourceId = ids[ordinal % ids.length]
-      const angleDegrees = offsetDegrees + (index * 360) / capacity
-      const angleRadians = (angleDegrees * Math.PI) / 180
-      laidOut.push({
-        id: makeInstanceId(ring, index, sourceId),
-        sourceId,
-        x: Math.cos(angleRadians) * radius,
-        y: Math.sin(angleRadians) * radius,
-        width: cardWidth,
-        height: cardHeight,
-        rotation: normalizeDegrees(angleDegrees),
-        ring,
-        index
-      })
-      ordinal += 1
+      laidOut.push(createRadialItem(ids, ring, index, metrics))
     }
   }
   return laidOut
