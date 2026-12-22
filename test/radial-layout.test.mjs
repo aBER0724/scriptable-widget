@@ -182,3 +182,26 @@ test("hit testing uses rotated canvas rectangles with clear inclusive boundaries
   assert.equal(hitTestRadialItems({ x: 100000, y: 100000 }, laidOut), null);
   assert.equal(hitTestRadialItems({ x: 0, y: 0 }, []), null);
 });
+
+test("sparse item arrays are rejected instead of producing undefined sources", () => {
+  assert.throws(() => layoutRadialItems(new Array(1)), TypeError);
+
+  const trailingHole = [{ id: "work-0" }];
+  trailingHole.length = 2;
+  assert.throws(() => layoutRadialItems(trailingHole), TypeError);
+});
+
+test("ringCount rejects null while omission remains automatic", () => {
+  assert.throws(() => layoutRadialItems([{ id: "solo" }], { ringCount: null }), RangeError);
+  assert.equal(layoutRadialItems([{ id: "solo" }]).length, 1);
+});
+
+test("dimensions that overflow ring geometry are rejected", () => {
+  assert.throws(
+    () => layoutRadialItems(
+      [{ id: "work-0" }, { id: "work-1" }],
+      { cardWidth: Number.MAX_VALUE, cardHeight: Number.MAX_VALUE, ringCount: 2 }
+    ),
+    RangeError
+  );
+});

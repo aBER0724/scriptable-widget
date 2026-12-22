@@ -32,9 +32,9 @@ hitTestRadialItems(point, laidOut) // 画布坐标命中测试，返回实例或
 | `cardWidth` | `160` | 正有限数 |
 | `cardHeight` | `120` | 正有限数 |
 | `gap` | `40` | 正有限数 |
-| `ringCount` | 自动 | 正整数的总环数（含中心环），省略时自动 |
+| `ringCount` | 自动 | 正整数的总环数（含中心环）；仅省略时为自动，`null` 拒绝 |
 
-非法输入、重复的作品 `id` 或非法选项会抛出 `TypeError`/`RangeError`，不会静默修正。
+非法输入、重复的作品 `id` 或非法选项会抛出 `TypeError`/`RangeError`，不会静默修正。`items` 会逐个槽位检查，稀疏数组中的空槽不能绕过作品 `id` 校验。若卡片尺寸、间距或环数推导出的环步距、布局槽位数或外环半径溢出为非有限/非安全数值（例如 `cardWidth` 和 `cardHeight` 同时为 `Number.MAX_VALUE`），立即抛出 `RangeError`，不会返回 `Infinity` 或 `NaN` 坐标。
 
 - 中心环 `ring = 0` 只有一个槽位 `index = 0`，位于 `(0, 0)`、`rotation = 0`，来源是 `items[0]`。任何重复环带都不会再生成第二个中心实例。
 - 外环 `ring = k >= 1` 有 `6k` 个等角槽位，`index = 0 ... 6k - 1`。令卡片外接圆半径 `R = hypot(cardWidth / 2, cardHeight / 2)`，环步距 `step = 2R + gap`，则环半径为 `k * step`。

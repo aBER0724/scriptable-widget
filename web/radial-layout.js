@@ -16,7 +16,7 @@ function normalizeOptions(options = {}) {
   const cardWidth = options.cardWidth === undefined ? DEFAULT_CARD_WIDTH : options.cardWidth;
   const cardHeight = options.cardHeight === undefined ? DEFAULT_CARD_HEIGHT : options.cardHeight;
   const gap = options.gap === undefined ? DEFAULT_GAP : options.gap;
-  const ringCount = options.ringCount === undefined ? null : options.ringCount;
+  const ringCount = options.ringCount;
 
   if (!isFiniteNumber(cardWidth) || cardWidth <= 0) {
     throw new RangeError("cardWidth must be a positive finite number");
@@ -27,24 +27,33 @@ function normalizeOptions(options = {}) {
   if (!isFiniteNumber(gap) || gap <= 0) {
     throw new RangeError("gap must be a positive finite number");
   }
-  if (ringCount !== null && (!Number.isInteger(ringCount) || ringCount < 1)) {
+  if (ringCount !== undefined && (!Number.isInteger(ringCount) || ringCount < 1)) {
     throw new RangeError("ringCount must be a positive integer");
   }
-  return { cardWidth, cardHeight, gap, ringCount };
+  const cardRadius = Math.hypot(cardWidth / 2, cardHeight / 2);
+  const ringStep = cardRadius * 2 + gap;
+  if (!Number.isFinite(ringStep)) {
+    throw new RangeError("card dimensions and gap produce non-finite ring spacing");
+  }
+  return { cardWidth, cardHeight, gap, ringCount, ringStep };
 }
 
 function normalizeItemIds(items) {
   if (!Array.isArray(items)) {
     throw new TypeError("items must be an array");
   }
-  const ids = items.map((item, index) => {
+  const ids = [];
+  const seen = new Set();
+  for (let index = 0; index < items.length; index += 1) {
+    const item = items[index];
     if (item === null || typeof item !== "object" || typeof item.id !== "string" || item.id.length === 0) {
       throw new TypeError(`items[${index}] must have a non-empty string id`);
     }
-    return item.id;
-  });
-  if (new Set(ids).size !== ids.length) {
-    throw new RangeError("item ids must be unique");
+    if (seen.has(item.id)) {
+      throw new RangeError("item ids must be unique");
+    }
+    seen.add(item.id);
+    ids.push(item.id);
   }
   return ids;
 }
@@ -61,6 +70,15 @@ function minimumRingCount(itemCount) {
   return ringCount;
 }
 
+function assertLayoutGeometry(ringStep, ringCount) {
+  if (!Number.isSafeInteger(totalSlots(ringCount))) {
+    throw new RangeError("options produce too many layout slots");
+  }
+  if (!Number.isFinite(ringStep * (ringCount - 1))) {
+    throw new RangeError("options produce non-finite ring geometry");
+  }
+}
+
 function normalizeDegrees(degrees) {
   const normalized = degrees % 360;
   return normalized < 0 ? normalized + 360 : normalized;
@@ -72,12 +90,17 @@ function makeInstanceId(ring, index, sourceId) {
 
 export function layoutRadialItems(items, options = {}) {
   const ids = normalizeItemIds(items);
-  const { cardWidth, cardHeight, gap, ringCount: requestedRingCount } = normalizeOptions(options);
+  const {
+    cardWidth,
+    cardHeight,
+    ringCount: requestedRingCount,
+    ringStep
+  } = normalizeOptions(options);
+  const ringCount = requestedRingCount === undefined
+    ? (ids.length === 0 ? 1 : minimumRingCount(ids.length))
+    : requestedRingCount;
+  assertLayoutGeometry(ringStep, ringCount);
   if (ids.length === 0) return [];
-
-  const ringCount = requestedRingCount ?? minimumRingCount(ids.length);
-  const cardRadius = Math.hypot(cardWidth / 2, cardHeight / 2);
-  const ringStep = cardRadius * 2 + gap;
 
   const laidOut = [{
     id: makeInstanceId(0, 0, ids[0]),
