@@ -244,6 +244,12 @@ function substituteTextNode(raw, decoded, values, xml11) {
   return parts.join("")
 }
 
+function normalizeXmlLineEndings(svg, xml11) {
+  return xml11
+    ? svg.replace(/\r\n|\r\u0085|\r|\u0085|\u2028/g, "\n")
+    : svg.replace(/\r\n|\r/g, "\n")
+}
+
 function fail(message) {
   throw new Error(`Invalid SVG: ${message}`)
 }
@@ -456,7 +462,7 @@ function validateSvg(svg, sizes, defaults, { checkPlaceholders, substitute = nul
   for (const reference of refs) {
     if (!ids.has(reference)) fail(`url() references unknown id: ${reference}`)
   }
-  if (substitute === null) return undefined
+  if (substitute === null) return { xml11 }
   let rendered = ""
   let cursor = 0
   for (const replacement of replacements) {
@@ -464,7 +470,7 @@ function validateSvg(svg, sizes, defaults, { checkPlaceholders, substitute = nul
     rendered += svg.slice(cursor, replacement.start) + replacement.text
     cursor = replacement.end
   }
-  return rendered + svg.slice(cursor)
+  return { rendered: rendered + svg.slice(cursor), xml11 }
 }
 
 export function validateWidget(widget) {
@@ -479,7 +485,7 @@ export function validateWidget(widget) {
   }
   for (const [family, svg] of Object.entries(widget.views)) {
     const sizes = CANVAS_SIZES[family]
-    const renderedDefault = validateSvg(svg, sizes, widget.defaults, {
+    const { rendered: renderedDefault } = validateSvg(svg, sizes, widget.defaults, {
       checkPlaceholders: true,
       substitute: widget.defaults
     })
@@ -521,13 +527,13 @@ export function renderWidget(widget, family, params = {}) {
 
   const sizes = CANVAS_SIZES[family]
   const template = widget.views[family]
-  const svg = validateSvg(template, sizes, widget.defaults, {
+  const { rendered: svg, xml11 } = validateSvg(template, sizes, widget.defaults, {
     checkPlaceholders: true,
     substitute: values
   })
   validateSvg(svg, sizes, widget.defaults, { checkPlaceholders: false })
 
-  const resvg = new Resvg(svg, {
+  const resvg = new Resvg(normalizeXmlLineEndings(svg, xml11), {
     fitTo: { mode: "width", value: sizes.width * 2 },
     font: { loadSystemFonts: true }
   })
