@@ -6,6 +6,7 @@ import {
   createStudio,
   groupLibrary
 } from "./model.js"
+import { createRadialLibraryView } from "./radial-ui.js"
 
 const byId = (id) => document.getElementById(id)
 
@@ -25,8 +26,12 @@ const dom = {
   uploadButton: byId("upload-button"),
   uploadInput: byId("upload-input"),
   uploadError: byId("upload-error"),
+  libraryViewToggle: byId("library-view-toggle"),
   libraryEmpty: byId("library-empty"),
   libraryList: byId("library-list"),
+  radialStage: byId("radial-stage"),
+  radialViewport: byId("radial-viewport"),
+  radialWorld: byId("radial-world"),
   draftMeta: byId("draft-meta"),
   saveNotice: byId("save-notice"),
   saveError: byId("save-error"),
@@ -74,6 +79,20 @@ const ui = {
   previewSrc: null,
   wasSourceEditing: false
 }
+
+const radialView = createRadialLibraryView({
+  stage: dom.radialStage,
+  viewport: dom.radialViewport,
+  world: dom.radialWorld,
+  toggle: dom.libraryViewToggle,
+  list: dom.libraryList,
+  workspace: dom.workspace,
+  getState: () => studio.getState(),
+  selectEntry: (id, version) => {
+    void studio.selectEntry(id, version)
+  },
+  loadPreview: (id, version) => studio.loadRadialPreview(id, version)
+})
 
 function setMessage(element, text) {
   if (text) {
@@ -372,6 +391,7 @@ function render(state) {
     state.widgets.length === 0
   )
   renderLibrary(state)
+  radialView.render(state)
 
   renderDraftMeta(state)
   setMessage(dom.saveNotice, state.notices.save)
