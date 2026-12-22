@@ -132,7 +132,8 @@ function renderLibrary(state) {
       button.type = "button";
       button.className = "version-chip";
       button.textContent = `${COPY.version} ${entry.version}`;
-      button.setAttribute("aria-label", `${entry.widget.name} ${COPY.version} ${entry.version}`);
+      const labelName = entry.widget.name.trim() ? entry.widget.name : entry.widget.id;
+      button.setAttribute("aria-label", `${labelName} ${COPY.version} ${entry.version}`);
       button.setAttribute("aria-pressed", group.id === highlightId && entry.version === highlightVersion ? "true" : "false");
       button.addEventListener("click", () => {
         void studio.selectEntry(entry.widget.id, entry.version);
@@ -325,7 +326,7 @@ function render(state) {
 
   dom.workspaceLoading.hidden = !(connected && state.loading);
   setMessage(dom.workspaceError, connected ? state.errors.workspace : null);
-  dom.refreshButton.disabled = !connected || state.loading;
+  dom.refreshButton.disabled = !connected || state.loading || state.saving || state.applying;
 
   const draft = state.draft;
   const busy = state.saving || state.applying || state.generating;
@@ -385,18 +386,11 @@ function bindEvents() {
   dom.uploadButton.addEventListener("click", () => {
     if (!dom.uploadButton.disabled) dom.uploadInput.click();
   });
-  dom.uploadInput.addEventListener("change", async () => {
+  dom.uploadInput.addEventListener("change", () => {
     const file = dom.uploadInput.files?.[0];
     if (!file) return;
     dom.uploadInput.value = "";
-    let text;
-    try {
-      text = await file.text();
-    } catch {
-      studio.reportUploadError();
-      return;
-    }
-    await studio.uploadWidgetText(text);
+    void studio.uploadFile(file);
   });
 
   for (const button of dom.familyButtons) {

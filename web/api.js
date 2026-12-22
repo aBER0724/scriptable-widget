@@ -21,7 +21,7 @@ export function parseWidget(raw) {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
   if (raw.protocol !== 1) return null;
   if (typeof raw.id !== "string" || !ID_PATTERN.test(raw.id)) return null;
-  if (typeof raw.name !== "string" || raw.name.trim() === "") return null;
+  if (typeof raw.name !== "string" || raw.name.length === 0) return null;
   if (!raw.views || typeof raw.views !== "object" || Array.isArray(raw.views)) return null;
   const viewKeys = Object.keys(raw.views);
   if (viewKeys.length === 0) return null;

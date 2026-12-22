@@ -203,6 +203,16 @@ function mapSaveError(error) {
   return COPY.invalidWidget;
 }
 
+function isMissingViewError(error) {
+  if (!error) return false;
+  const code = String(error.code ?? "").toUpperCase();
+  if (code === "FAMILY_MISMATCH" || code === "UNSUPPORTED_FAMILY" || code === "MISSING_VIEW" || code === "UNSUPPORTED_VIEW" || code === "VIEW_NOT_FOUND") return true;
+  if (code.includes("FAMILY") || code.includes("VIEW")) return true;
+  if (error.status !== 422) return false;
+  const message = String(error.message ?? "").toLowerCase();
+  return message.includes("family") || message.includes("view") || message.includes("视图") || message.includes("尺寸");
+}
+
 export function createStudio({ api = createApi(), showGuides = false } = {}) {
   let state = createInitialState(showGuides);
   let token = null;
@@ -210,6 +220,8 @@ export function createStudio({ api = createApi(), showGuides = false } = {}) {
   let draftEpoch = 0;
   let draftUid = 0;
   let bindingRevision = 0;
+  let dataWriteEpoch = 0;
+  let uploadSeq = 0;
   let previewSeq = 0;
   let generateSeq = 0;
   const listeners = new Set();
@@ -391,8 +403,9 @@ export function createStudio({ api = createApi(), showGuides = false } = {}) {
   }
 
   async function refresh() {
-    if (state.connection !== "connected" || state.loading || !token) return false;
+    if (state.connection !== "connected" || state.loading || state.saving || state.applying || !token) return false;
     const epoch = sessionEpoch;
+    const writeEpochAtStart = dataWriteEpoch;
     const hadDraft = Boolean(state.draft);
     state.loading = true;
     state.errors.workspace = null;
@@ -401,6 +414,11 @@ export function createStudio({ api = createApi(), showGuides = false } = {}) {
     try {
       const [entriesRaw, slotsRaw] = await Promise.all([api.listWidgets(token), api.listSlots(token)]);
       if (epoch !== sessionEpoch) return false;
+      if (writeEpochAtStart !== dataWriteEpoch) {
+        state.loading = false;
+        notify();
+        return false;
+      }
       const entries = adoptEntries(entriesRaw);
       const slots = adoptSlots(slotsRaw);
       state.widgets = entries;
@@ -439,7 +457,7 @@ export function createStudio({ api = createApi(), showGuides = false } = {}) {
         return false;
       }
       state.loading = false;
-      state.errors.workspace = COPY.requestFailed;
+      if (writeEpochAtStart === dataWriteEpoch) state.errors.workspace = COPY.requestFailed;
       notify();
       return false;
     }
@@ -507,9 +525,26 @@ export function createStudio({ api = createApi(), showGuides = false } = {}) {
     return true;
   }
 
-  function reportUploadError() {
-    state.errors.upload = COPY.requestFailed;
-    notify();
+  async function uploadFile(file) {
+    if (state.connection !== "connected" || !token) return false;
+    const epoch = sessionEpoch;
+    const draftEpochAtStart = draftEpoch;
+    const seq = ++uploadSeq;
+    if (state.errors.upload) {
+      state.errors.upload = null;
+      notify();
+    }
+    let text;
+    try {
+      text = await file.text();
+    } catch {
+      if (epoch !== sessionEpoch || seq !== uploadSeq || draftEpoch !== draftEpochAtStart) return false;
+      state.errors.upload = COPY.requestFailed;
+      notify();
+      return false;
+    }
+    if (epoch !== sessionEpoch || seq !== uploadSeq || draftEpoch !== draftEpochAtStart) return false;
+    return uploadWidgetText(text);
   }
 
   async function generate(rawPrompt) {
@@ -671,6 +706,7 @@ export function createStudio({ api = createApi(), showGuides = false } = {}) {
     const startDraftEpoch = draftEpoch;
     const widget = parseWidget(state.draft.widget);
     if (!widget) return false;
+    dataWriteEpoch++;
     state.saving = true;
     state.errors.save = null;
     state.notices.save = null;
@@ -742,6 +778,7 @@ export function createStudio({ api = createApi(), showGuides = false } = {}) {
     const epoch = sessionEpoch;
     const startDraftEpoch = draftEpoch;
     const startBindingRevision = bindingRevision;
+    dataWriteEpoch++;
     state.applying = true;
     state.errors.slot = null;
     state.notices.slot = null;
@@ -775,9 +812,9 @@ export function createStudio({ api = createApi(), showGuides = false } = {}) {
       state.applying = false;
       state.notices.slot = null;
       if (error?.status === 409) state.errors.slot = COPY.slotConflict;
-      else if (error?.status === 422 || error?.code === "FAMILY_MISMATCH" || error?.code === "UNSUPPORTED_FAMILY") {
-        state.errors.slot = COPY.sizeMismatch;
-      } else state.errors.slot = COPY.requestFailed;
+      else if (isMissingViewError(error)) state.errors.slot = COPY.sizeMismatch;
+      else if (error?.status === 422) state.errors.slot = COPY.previewFailed;
+      else state.errors.slot = COPY.requestFailed;
       notify();
       return false;
     }
@@ -814,7 +851,7 @@ export function createStudio({ api = createApi(), showGuides = false } = {}) {
     selectEntry,
     selectSlot,
     uploadWidgetText,
-    reportUploadError,
+    uploadFile,
     generate,
     setFamily,
     setParam,

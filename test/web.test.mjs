@@ -61,6 +61,14 @@ function makeFetch(handler) {
 const connectedHandlers = (widgets, slots = [], previewImage = IMAGE) => ({
   listWidgets: async () => widgets, listSlots: async () => slots, preview: async () => ({ image: previewImage }),
 });
+async function rejectsApi(promise, status, code) {
+  await assert.rejects(promise, (error) => {
+    assert.ok(error instanceof ApiError);
+    if (status !== undefined) assert.equal(error.status, status);
+    if (code !== undefined) assert.equal(error.code, code);
+    return true;
+  });
+}
 test("writer copy is used verbatim and complete", () => {
   assert.deepEqual(Object.values(COPY).sort(), [...REQUIRED_COPY].sort());
   assert.equal(FAMILY_LABELS.small, "小号");
@@ -131,7 +139,7 @@ test("widget parsing validates the v1 package and never executes SVG", () => {
     { ...valid, protocol: 2 },
     { ...valid, id: "bad id" },
     { ...valid, id: "x".repeat(65) },
-    { ...valid, name: " " },
+    { ...valid, name: "" },
     { ...valid, views: {} },
     { ...valid, views: { tiny: "<svg></svg>" } },
     { ...valid, views: { small: "" } },
@@ -141,6 +149,7 @@ test("widget parsing validates the v1 package and never executes SVG", () => {
     { ...valid, defaults: { title: 4 } },
   ];
   for (const candidate of rejects) assert.equal(parseWidget(candidate), null);
+  assert.equal(parseWidget({ ...valid, name: "   " }).name, "   ");
   const hostile = makeWidget("safe");
   hostile.views.small = '<svg viewBox="0 0 160 160"><script>globalThis.pwned = true</script></svg>';
   const parsedHostile = parseWidget(hostile);
@@ -226,49 +235,14 @@ test("API client sends v1 requests with bearer auth and exact JSON bodies", asyn
 });
 test("API client exposes HTTP, network and malformed response failures", async () => {
   const widget = makeWidget("x");
-  const token = "t";
-  let fetchImpl = async () => jsonResponse(401, { error: { code: "UNAUTHORIZED", message: "bad token" } });
-  await assert.rejects(createApi({ fetchImpl }).listWidgets(token), (error) => {
-    assert.ok(error instanceof ApiError);
-    assert.equal(error.status, 401);
-    assert.equal(error.code, "UNAUTHORIZED");
-    return true;
-  });
-  fetchImpl = async () => jsonResponse(409, { error: { code: "CONFLICT", message: "stale" } });
-  await assert.rejects(createApi({ fetchImpl }).putSlot(token, "home-1", {}), (error) => {
-    assert.equal(error.status, 409);
-    assert.equal(error.code, "CONFLICT");
-    return true;
-  });
-  fetchImpl = async () => {
-    throw new TypeError("offline");
-  };
-  await assert.rejects(createApi({ fetchImpl }).preview(token, widget, "medium", {}), (error) => {
-    assert.equal(error.status, 0);
-    assert.equal(error.code, "NETWORK_ERROR");
-    return true;
-  });
-  fetchImpl = async () => new Response("not json", { status: 500 });
-  await assert.rejects(createApi({ fetchImpl }).listSlots(token), (error) => {
-    assert.equal(error.status, 500);
-    assert.equal(error.code, "HTTP_500");
-    return true;
-  });
-  fetchImpl = async () => new Response("not json", { status: 200 });
-  await assert.rejects(createApi({ fetchImpl }).listWidgets(token), (error) => {
-    assert.equal(error.code, "INVALID_RESPONSE");
-    return true;
-  });
-  fetchImpl = async () => jsonResponse(200, { image: `data:image/png;base64,${IMAGE}` });
-  await assert.rejects(createApi({ fetchImpl }).preview(token, widget, "medium", {}), (error) => {
-    assert.equal(error.code, "INVALID_RESPONSE");
-    return true;
-  });
-  fetchImpl = async () => jsonResponse(200, { widgets: [{ widget: { protocol: 1 }, version: 1 }] });
-  await assert.rejects(createApi({ fetchImpl }).listWidgets(token), (error) => {
-    assert.equal(error.code, "INVALID_RESPONSE");
-    return true;
-  });
+  const apiFor = (fetchImpl) => createApi({ fetchImpl });
+  await rejectsApi(apiFor(async () => jsonResponse(401, { error: { code: "UNAUTHORIZED", message: "bad token" } })).listWidgets("t"), 401, "UNAUTHORIZED");
+  await rejectsApi(apiFor(async () => jsonResponse(409, { error: { code: "CONFLICT", message: "stale" } })).putSlot("t", "home-1", {}), 409, "CONFLICT");
+  await rejectsApi(apiFor(async () => { throw new TypeError("offline"); }).preview("t", widget, "medium", {}), 0, "NETWORK_ERROR");
+  await rejectsApi(apiFor(async () => new Response("not json", { status: 500 })).listSlots("t"), 500, "HTTP_500");
+  await rejectsApi(apiFor(async () => new Response("not json", { status: 200 })).listWidgets("t"), undefined, "INVALID_RESPONSE");
+  await rejectsApi(apiFor(async () => jsonResponse(200, { image: `data:image/png;base64,${IMAGE}` })).preview("t", widget, "medium", {}), undefined, "INVALID_RESPONSE");
+  await rejectsApi(apiFor(async () => jsonResponse(200, { widgets: [{ widget: { protocol: 1 }, version: 1 }] })).listWidgets("t"), undefined, "INVALID_RESPONSE");
 });
 test("connect loads the workspace, selects the latest version and keeps the token out of state", async () => {
   const alpha1 = makeWidget("alpha", { name: "Alpha", defaults: { title: "旧" } });
@@ -654,60 +628,130 @@ test("a late save response updates the library but does not mark a changed draft
   assert.equal(state.draft.dirty, true);
   assert.equal(state.notices.save, null);
 });
+test("late refresh responses cannot roll back a confirmed save or slot apply", async () => {
+  const alpha1 = makeWidget("alpha");
+  const alpha2 = makeWidget("alpha", { name: "Alpha 2", defaults: { title: "新" } });
+  let widgets = [{ widget: alpha1, version: 1 }];
+  let slots = [];
+  let pendingRefresh = null;
+  const api = makeApi({
+    listWidgets: async () => pendingRefresh ? pendingRefresh.widgets.promise : widgets,
+    listSlots: async () => pendingRefresh ? pendingRefresh.slots.promise : slots,
+    preview: async () => ({ image: IMAGE }),
+    putWidget: async (token, widget) => {
+      const entry = { widget, version: 2 };
+      widgets = [...widgets, entry];
+      return entry;
+    },
+    putSlot: async (token, slotId, payload) => {
+      const saved = { id: slotId, widgetId: payload.widgetId, version: payload.version, family: payload.family, params: payload.params, revision: payload.expectedRevision === 0 ? 1 : payload.expectedRevision + 1 };
+      slots = [...slots.filter((slot) => slot.id !== slotId), saved];
+      return saved;
+    },
+  });
+  const studio = createStudio({ api });
+  await studio.connect("t");
+  pendingRefresh = { widgets: deferred(), slots: deferred() };
+  const staleRefresh = studio.refresh();
+  await flush();
+  await studio.uploadWidgetText(JSON.stringify(alpha2));
+  assert.equal(await studio.saveNewVersion(), true);
+  assert.equal(studio.getState().widgets.some((entry) => entry.version === 2), true);
+  pendingRefresh.widgets.resolve([{ widget: alpha1, version: 1 }]);
+  pendingRefresh.slots.resolve([]);
+  assert.equal(await staleRefresh, false);
+  let state = studio.getState();
+  assert.equal(state.loading, false);
+  assert.equal(state.widgets.some((entry) => entry.version === 2), true);
+  assert.equal(state.draft.saved.version, 2);
+  assert.equal(await studio.createSlot("home-1"), true);
+  studio.setParam("title", "已应用");
+  pendingRefresh = { widgets: deferred(), slots: deferred() };
+  const staleApplyRefresh = studio.refresh();
+  await flush();
+  assert.equal(await studio.applySlot(), true);
+  pendingRefresh.widgets.resolve([{ widget: alpha1, version: 1 }]);
+  pendingRefresh.slots.resolve([{ id: "home-1", widgetId: "alpha", version: 1, family: "medium", params: { title: "旧" }, revision: 1 }]);
+  assert.equal(await staleApplyRefresh, false);
+  state = studio.getState();
+  assert.equal(state.slots.find((slot) => slot.id === "home-1").revision, 2);
+  assert.equal(state.slots.find((slot) => slot.id === "home-1").params.title, "已应用");
+  assert.equal(state.widgets.some((entry) => entry.version === 2), true);
+  studio.setParam("title", "再次应用");
+  assert.equal(await studio.applySlot(), true);
+  assert.equal(api.calls.putSlot.at(-1)[2].expectedRevision, 2);
+});
+test("stale file reads cannot enter a new session or replace a newer upload", async () => {
+  const existing = makeWidget("existing", { name: "已有" });
+  const api = makeApi({ ...connectedHandlers([{ widget: existing, version: 1 }]), preview: async () => ({ image: IMAGE }) });
+  const studio = createStudio({ api });
+  await studio.connect("t-one");
+  const oldRead = deferred();
+  const oldUpload = studio.uploadFile({ text: () => oldRead.promise });
+  studio.disconnect();
+  await studio.connect("t-two");
+  const previewsBefore = api.calls.preview.length;
+  oldRead.resolve(JSON.stringify(makeWidget("stale-session", { name: "旧会话" })));
+  assert.equal(await oldUpload, false);
+  assert.equal(studio.getState().draft.widget.id, "existing");
+  assert.equal(studio.getState().widgets[0].widget.id, "existing");
+  assert.equal(api.calls.preview.length, previewsBefore);
+  const firstRead = deferred();
+  const secondRead = deferred();
+  const firstUpload = studio.uploadFile({ text: () => firstRead.promise });
+  const secondUpload = studio.uploadFile({ text: () => secondRead.promise });
+  secondRead.resolve(JSON.stringify(makeWidget("fresh-file", { name: "新文件" })));
+  assert.equal(await secondUpload, true);
+  firstRead.resolve(JSON.stringify(makeWidget("old-file", { name: "旧文件" })));
+  assert.equal(await firstUpload, false);
+  const state = studio.getState();
+  assert.equal(state.draft.widget.id, "fresh-file");
+  assert.equal(state.errors.upload, null);
+  assert.equal(api.calls.preview.at(-1)[1].id, "fresh-file");
+  assert.equal(api.calls.preview.some((call) => call[1].id === "old-file"), false);
+  assert.equal(api.calls.putWidget.length, 0);
+});
+test("whitespace-only widget names connect and remain unchanged", async () => {
+  const blank = { ...makeWidget("blank-name"), name: "   " };
+  const api = makeApi(connectedHandlers([{ widget: blank, version: 1 }]));
+  const studio = createStudio({ api });
+  assert.equal(await studio.connect("t"), true);
+  const state = studio.getState();
+  assert.equal(state.connection, "connected");
+  assert.equal(state.errors.auth, null);
+  assert.equal(state.draft.widget.name, "   ");
+  assert.equal(state.widgets[0].widget.name, "   ");
+  assert.equal(state.preview.status, "ready");
+});
 test("slot selection loads bound version, parameters and family", async () => {
   const alpha1 = makeWidget("alpha", { name: "Alpha", defaults: { title: "默认1", tone: "暖" } });
   const alpha2 = makeWidget("alpha", { name: "Alpha", defaults: { title: "默认2", tone: "暖" } });
-  const api = makeApi(connectedHandlers(
-    [{ widget: alpha1, version: 1 }, { widget: alpha2, version: 2 }],
-    [
-      makeSlot("home-1", "alpha", 1, "small", { title: "槽位一", ignored: "x" }, 3),
-      makeSlot("work-1", "alpha", 2, "medium", {}, 1),
-    ],
-  ));
+  const api = makeApi(connectedHandlers([{ widget: alpha1, version: 1 }, { widget: alpha2, version: 2 }], [
+    makeSlot("home-1", "alpha", 1, "small", { title: "槽位一", ignored: "x" }, 3),
+    makeSlot("work-1", "alpha", 2, "medium", {}, 1),
+  ]));
   const studio = createStudio({ api });
   await studio.connect("t");
   assert.equal(studio.getState().draft.saved.version, 2);
   assert.equal(await studio.selectSlot("home-1"), true);
   let state = studio.getState();
-  assert.equal(state.selectedSlotId, "home-1");
-  assert.equal(state.draft.saved.version, 1);
-  assert.equal(state.family, "small");
-  assert.deepEqual(state.params, { title: "槽位一", tone: "暖" });
-  assert.equal(state.draft.dirty, false);
-  assert.equal(api.calls.preview.at(-1)[1].id, "alpha");
-  assert.equal(api.calls.preview.at(-1)[2], "small");
-  assert.deepEqual(api.calls.preview.at(-1)[3], { title: "槽位一", tone: "暖" });
+  assert.deepEqual({ slot: state.selectedSlotId, version: state.draft.saved.version, family: state.family, params: state.params, dirty: state.draft.dirty }, { slot: "home-1", version: 1, family: "small", params: { title: "槽位一", tone: "暖" }, dirty: false });
+  assert.deepEqual({ id: api.calls.preview.at(-1)[1].id, family: api.calls.preview.at(-1)[2], params: api.calls.preview.at(-1)[3] }, { id: "alpha", family: "small", params: { title: "槽位一", tone: "暖" } });
   assert.equal(await studio.selectEntry("alpha", 2), true);
   state = studio.getState();
-  assert.equal(state.selectedSlotId, "home-1");
-  assert.equal(state.draft.saved.version, 2);
-  assert.equal(state.draft.widget.id, "alpha");
-  assert.equal(state.family, "small");
-  assert.deepEqual(state.params, { title: "默认2", tone: "暖" });
+  assert.deepEqual({ slot: state.selectedSlotId, version: state.draft.saved.version, id: state.draft.widget.id, family: state.family, params: state.params }, { slot: "home-1", version: 2, id: "alpha", family: "small", params: { title: "默认2", tone: "暖" } });
   assert.equal(await studio.selectSlot("work-1"), true);
   state = studio.getState();
-  assert.equal(state.selectedSlotId, "work-1");
-  assert.equal(state.family, "medium");
-  assert.deepEqual(state.params, { title: "默认2", tone: "暖" });
+  assert.deepEqual({ slot: state.selectedSlotId, family: state.family, params: state.params }, { slot: "work-1", family: "medium", params: { title: "默认2", tone: "暖" } });
   assert.equal(await studio.selectEntry("missing", 1), false);
   assert.equal(await studio.selectSlot("missing"), false);
 });
 test("slot create and apply send the saved version, merged params and expected revision", async () => {
   const alpha = makeWidget("alpha", { defaults: { title: "默认", tone: "暖" } });
-  const slots = [
-    makeSlot("home-1", "alpha", 1, "small", { title: "旧" }, 1),
-    makeSlot("work-1", "alpha", 2, "medium", { title: "旧" }, 2),
-  ];
+  const slots = [makeSlot("home-1", "alpha", 1, "small", { title: "旧" }, 1), makeSlot("work-1", "alpha", 2, "medium", { title: "旧" }, 2)];
   const api = makeApi({
     ...connectedHandlers([{ widget: alpha, version: 2 }, { widget: alpha, version: 3 }], slots),
-    putSlot: async (token, slotId, payload) => ({
-      id: slotId,
-      widgetId: payload.widgetId,
-      version: payload.version,
-      family: payload.family,
-      params: payload.params,
-      revision: payload.expectedRevision === 0 ? 1 : payload.expectedRevision + 1,
-    }),
+    putSlot: async (token, slotId, payload) => ({ id: slotId, widgetId: payload.widgetId, version: payload.version, family: payload.family, params: payload.params, revision: payload.expectedRevision === 0 ? 1 : payload.expectedRevision + 1 }),
   });
   const studio = createStudio({ api });
   await studio.connect("t");
@@ -735,13 +779,7 @@ test("slot create and apply send the saved version, merged params and expected r
   state = studio.getState();
   const applyCall = api.calls.putSlot[1];
   assert.equal(applyCall[1], "work-1");
-  assert.deepEqual(applyCall[2], {
-    widgetId: "alpha",
-    version: 2,
-    family: "large",
-    params: { title: "更新", tone: "暖" },
-    expectedRevision: 2,
-  });
+  assert.deepEqual(applyCall[2], { widgetId: "alpha", version: 2, family: "large", params: { title: "更新", tone: "暖" }, expectedRevision: 2 });
   assert.equal(state.slots.find((slot) => slot.id === "work-1").revision, 3);
   assert.equal(state.selectedSlotId, "work-1");
   assert.equal(state.notices.slot, COPY.slotSaved);
@@ -758,15 +796,8 @@ test("slot create and apply send the saved version, merged params and expected r
 test("slot conflict and size errors are explicit and refresh enables retry with the new revision", async () => {
   const alpha = makeWidget("alpha");
   let slots = [makeSlot("home-1", "alpha", 1, "medium", { title: "旧" }, 2)];
-  let putHandler = async () => {
-    throw new ApiError(409, "CONFLICT", "revision stale");
-  };
-  const api = makeApi({
-    listWidgets: async () => [{ widget: alpha, version: 1 }],
-    listSlots: async () => slots,
-    preview: async () => ({ image: IMAGE }),
-    putSlot: (...args) => putHandler(...args),
-  });
+  let putHandler = async () => { throw new ApiError(409, "CONFLICT", "revision stale"); };
+  const api = makeApi({ ...connectedHandlers([{ widget: alpha, version: 1 }], slots), putSlot: (...args) => putHandler(...args) });
   const studio = createStudio({ api });
   await studio.connect("t");
   await studio.selectSlot("home-1");
@@ -776,7 +807,7 @@ test("slot conflict and size errors are explicit and refresh enables retry with 
   assert.equal(state.errors.slot, COPY.slotConflict);
   assert.equal(state.notices.slot, null);
   assert.equal(state.slots[0].revision, 2);
-  slots = [makeSlot("home-1", "alpha", 1, "medium", { title: "外部更新" }, 7)];
+  slots[0] = makeSlot("home-1", "alpha", 1, "medium", { title: "外部更新" }, 7);
   assert.equal(await studio.refresh(), true);
   state = studio.getState();
   assert.equal(state.errors.slot, null);
@@ -785,46 +816,30 @@ test("slot conflict and size errors are explicit and refresh enables retry with 
   let retryPayload = null;
   putHandler = async (token, slotId, payload) => {
     retryPayload = payload;
-    return {
-      id: slotId,
-      widgetId: payload.widgetId,
-      version: payload.version,
-      family: payload.family,
-      params: payload.params,
-      revision: payload.expectedRevision + 1,
-    };
+    return { id: slotId, widgetId: payload.widgetId, version: payload.version, family: payload.family, params: payload.params, revision: payload.expectedRevision + 1 };
   };
   assert.equal(await studio.applySlot(), true);
   assert.equal(retryPayload.expectedRevision, 7);
   assert.equal(studio.getState().notices.slot, COPY.slotSaved);
-  putHandler = async () => {
-    throw new ApiError(422, "UNSUPPORTED_FAMILY", "missing view");
-  };
+  putHandler = async () => { throw new ApiError(422, "UNSUPPORTED_FAMILY", "missing view"); };
   assert.equal(await studio.applySlot(), false);
   assert.equal(studio.getState().errors.slot, COPY.sizeMismatch);
+  putHandler = async () => { throw new ApiError(422, "INVALID_PARAMS", "Invalid params: parameter title exceeds 512 characters"); };
+  assert.equal(await studio.applySlot(), false);
+  assert.equal(studio.getState().errors.slot, COPY.previewFailed);
+  assert.notEqual(studio.getState().errors.slot, COPY.sizeMismatch);
 });
 test("slot apply race cannot overwrite newer form edits or a newly selected slot", async () => {
   const alpha = makeWidget("alpha", { defaults: { title: "默认" } });
   const beta = makeWidget("beta", { defaults: { title: "乙" } });
-  const slots = [
-    makeSlot("home-1", "alpha", 1, "medium", { title: "旧" }, 1),
-    makeSlot("work-1", "beta", 1, "small", { title: "乙槽" }, 4),
-  ];
+  const slots = [makeSlot("home-1", "alpha", 1, "medium", { title: "旧" }, 1), makeSlot("work-1", "beta", 1, "small", { title: "乙槽" }, 4)];
   const firstApply = deferred();
   let applyCount = 0;
   const api = makeApi({
     ...connectedHandlers([{ widget: alpha, version: 1 }, { widget: beta, version: 1 }], slots),
     putSlot: async (token, slotId, payload) => {
       applyCount++;
-      if (applyCount === 1) return firstApply.promise;
-      return {
-        id: slotId,
-        widgetId: payload.widgetId,
-        version: payload.version,
-        family: payload.family,
-        params: payload.params,
-        revision: payload.expectedRevision + 1,
-      };
+      return applyCount === 1 ? firstApply.promise : { id: slotId, widgetId: payload.widgetId, version: payload.version, family: payload.family, params: payload.params, revision: payload.expectedRevision + 1 };
     },
   });
   const studio = createStudio({ api });
@@ -833,15 +848,11 @@ test("slot apply race cannot overwrite newer form edits or a newly selected slot
   const applying = studio.applySlot();
   await flush();
   assert.equal(api.calls.putSlot.length, 1);
+  const listCalls = api.calls.listWidgets.length;
+  assert.equal(await studio.refresh(), false);
+  assert.equal(api.calls.listWidgets.length, listCalls);
   studio.setParam("title", "保存期间的新值");
-  firstApply.resolve({
-    id: "home-1",
-    widgetId: "alpha",
-    version: 1,
-    family: "medium",
-    params: { title: "旧" },
-    revision: 2,
-  });
+  firstApply.resolve({ id: "home-1", widgetId: "alpha", version: 1, family: "medium", params: { title: "旧" }, revision: 2 });
   assert.equal(await applying, true);
   let state = studio.getState();
   assert.equal(state.slots.find((slot) => slot.id === "home-1").revision, 2);
@@ -851,9 +862,7 @@ test("slot apply race cannot overwrite newer form edits or a newly selected slot
   let secondResolve;
   api.putSlot = (...args) => {
     api.calls.putSlot.push(args);
-    return new Promise((resolve) => {
-      secondResolve = resolve;
-    });
+    return new Promise((resolve) => { secondResolve = resolve; });
   };
   const applyingSecond = studio.applySlot();
   await flush();
@@ -861,14 +870,7 @@ test("slot apply race cannot overwrite newer form edits or a newly selected slot
   await studio.selectSlot("work-1");
   assert.equal(studio.getState().selectedSlotId, "work-1");
   assert.equal(studio.getState().draft.widget.id, "beta");
-  secondResolve({
-    id: "home-1",
-    widgetId: "alpha",
-    version: 1,
-    family: "medium",
-    params: { title: "保存期间的新值" },
-    revision: 3,
-  });
+  secondResolve({ id: "home-1", widgetId: "alpha", version: 1, family: "medium", params: { title: "保存期间的新值" }, revision: 3 });
   assert.equal(await applyingSecond, true);
   state = studio.getState();
   assert.equal(state.slots.find((slot) => slot.id === "home-1").revision, 3);
@@ -958,16 +960,7 @@ test("auth expiry during preview clears the session and ignores other pending wo
   const widget = makeWidget("alpha");
   const generation = deferred();
   let previewCalls = 0;
-  const api = makeApi({
-    listWidgets: async () => [{ widget, version: 1 }],
-    listSlots: async () => [],
-    preview: async () => {
-      previewCalls++;
-      if (previewCalls === 1) return { image: IMAGE };
-      throw new ApiError(401, "UNAUTHORIZED", "expired");
-    },
-    generate: async () => generation.promise,
-  });
+  const api = makeApi({ ...connectedHandlers([{ widget, version: 1 }]), preview: async () => { previewCalls++; if (previewCalls === 1) return { image: IMAGE }; throw new ApiError(401, "UNAUTHORIZED", "expired"); }, generate: async () => generation.promise });
   const studio = createStudio({ api });
   await studio.connect("t");
   const generating = studio.generate("prompt");
