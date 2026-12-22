@@ -13,7 +13,7 @@
 ## 任务
 
 - [x] T1 基础门禁（dev-1，cc9151b，合入 15900da，复审 PASS，main verify 通过，2 个语法检查，尚无测试）。依赖无。`package.json`、`package-lock.json`、`scripts/verify.mjs`、`AGENTS.md`、`.gitignore`。提供 npm ci、npm run verify；预装 T2 需要的 @resvg/resvg-js、saxes、ajv，不引入前端构建。最小检查现有跟踪 JS 的 Scriptable 语法（支持顶层 await），发现 test/*.test.mjs；不得扫描其他工作树。验收 `npm ci && npm run verify`，不要求将无关本地脚本入库。
-- [>] T2 作品协议及渲染（dev-3，第三次返工中：字符引用旁路内容仍可能被重编码）。依赖 T1 合入后验收。`protocol/`、`examples/`、`test/protocol.test.mjs`。提供 schema、Agent 编写规范、两个风格明显不同且三尺寸齐全的作品、共享校验与栅格化，校验 viewBox 和输出裁切/非法 SVG/资源上限与文本转义。验收 `node --test test/protocol.test.mjs`，含 6 张 PNG 尺寸与拒绝用例。
+- [!] T2 作品协议及渲染（dev-3，返工中）：偏移映射误拒 XML U+0085/U+2028/CR 后 U+0085，见复审 ca36054。依赖 T1 合入后验收。`protocol/`、`examples/`、`test/protocol.test.mjs`。提供 schema、Agent 编写规范、两个风格明显不同且三尺寸齐全的作品、共享校验与栅格化，校验 viewBox 和输出裁切/非法 SVG/资源上限与文本转义。验收 `node --test test/protocol.test.mjs`，含 6 张 PNG 尺寸与拒绝用例。
 - [!] T3 Scriptable 客户端（dev-4，返工中）：缓存写入失败时不能回退到旧画面，见复审 sk3vga1rbsficsicgiog42e9。依赖 T1 合入后验收。`scriptable/`、`test/scriptable.test.mjs`。首次配置与 Keychain、槽位、刷新、交互降级、独立缓存及错误提示。验收 `node --test test/scriptable.test.mjs`，以本地模拟验证切换、离线、错误快照、动作与回退，标明真机差异。
 - [!] T4 Web 工作台（dev-2，返工中）：迟到刷新/上传、空白名称和参数错误提示，见复审哈希 1c0f0a8。依赖 T1 合入后验收。`web/`、`test/web.test.mjs`。原生 HTML/CSS/JS，移动与桌面适配；作品库、上传/编辑、三尺寸预览与可切换的安全线/出血线、调参、选择槽位和历史版本、切换、内嵌 Agent 生成及试画、错误反馈。验收 `node --test test/web.test.mjs` 覆盖请求/状态和失败；浏览器走查由 T7 负责。
 - [ ] T5a 作品库及槽位。依赖 T2。`server/store.mjs`、`test/store.test.mjs`。持久化与原子更新、历史版本、参数和尺寸约束、快照。验收 `node --test test/store.test.mjs` 含重启、版本、并发、失败与隔离。
