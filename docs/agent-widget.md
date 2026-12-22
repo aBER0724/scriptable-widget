@@ -10,11 +10,26 @@ Agent Widget 是一个单用户小组件工作台。你或外部 Agent 可以用
 
 ```sh
 npm ci
-export ADMIN_TOKEN="$(openssl rand -hex 32)"
-export AGENT_TOKEN="$(openssl rand -hex 32)"
-export DEVICE_TOKEN="$(openssl rand -hex 32)"
+
+# 生成三枚随机令牌，写入仓库根目录的 .env.local（已被 .gitignore 忽略，不会提交）
+node -e "
+const { randomBytes } = require('node:crypto')
+const fs = require('node:fs')
+fs.writeFileSync(
+  '.env.local',
+  ['ADMIN_TOKEN=' + randomBytes(32).toString('hex'), 'AGENT_TOKEN=' + randomBytes(32).toString('hex'), 'DEVICE_TOKEN=' + randomBytes(32).toString('hex')].join('\n') + '\n',
+  { mode: 0o600 }
+)
+"
+
+# 读取令牌后启动服务
+set -a
+. ./.env.local
+set +a
 npm start
 ```
+
+令牌只在当前 shell 会话中有效：直接 `export` 过的令牌在关闭终端后就没了。要在另一个终端启动或重启服务，先在新终端里执行同样的 `set -a; . ./.env.local; set +a` 再 `npm start`，不要重复生成令牌（否则旧令牌会失效，已配置的脚本和网页会话都要重新填写）。以上命令在 macOS 和 Linux 的 bash/zsh 可直接照做；Windows 请在 Git Bash 或 WSL 里执行。生成命令本身不产生任何输出，令牌值只落在 `.env.local` 里；不要把生成好的令牌值手动粘贴进终端命令，避免留在 shell history。`.env.local` 已被 `.gitignore` 忽略（`.env.*`），不会进入提交。
 
 `npm start` 即 `node server/index.mjs`，默认监听 `127.0.0.1:3000`（回环地址，仅本机可访问）。可用 `PORT` 和 `HOST` 环境变量覆盖，数据目录由 `DATA_DIR` 指定（默认 `data`，相对当前工作目录）。服务启动成功会打印 `server: listening on http://127.0.0.1:3000`。
 
@@ -57,12 +72,18 @@ curl -H "Authorization: Bearer $AGENT_TOKEN" \
 外部 Agent 可先向 `POST /api/v1/preview` 提交 `widget`、`family` 和可选的 `params`。返回的 `image` 是不带前缀的 PNG Base64 字符串。试画不写入作品库或槽位。网页可打开「显示辅助线」检查排版，重要文字建议放在安全线内，画布外的内容会被裁切。
 
 ```sh
-curl -H "Authorization: Bearer $AGENT_TOKEN" \
+node -e "
+const { readFileSync } = require('node:fs')
+const widget = JSON.parse(readFileSync('examples/dusk.json', 'utf8'))
+process.stdout.write(JSON.stringify({ widget, family: 'medium', params: { time: '19:12' } }))
+" | curl -H "Authorization: Bearer $AGENT_TOKEN" \
      -H "Content-Type: application/json" \
-     --data '{"widget":{"protocol":1,"id":"dusk","name":"暮色","views":{"medium":"<svg …>"},"defaults":{"title":"暮色","subtitle":"今日日落","time":"18:42"}},"family":"medium","params":{"time":"19:12"}}' \
+     --data-binary @- \
      http://127.0.0.1:3000/api/v1/preview
 # => {"image":"iVBORw0KGgo…"}
 ```
+
+请求体里的 `params` 只覆盖已声明的 `time`，其余参数取默认值。上例返回的 `image` 为 53476 字符 Base64，解码后是 688×320 像素的暮色 PNG（约 40 KB）。
 
 ## 应用到槽位
 
@@ -75,6 +96,14 @@ curl -X PUT -H "Authorization: Bearer $ADMIN_TOKEN" \
      --data '{"widgetId":"dusk","version":1,"family":"medium","params":{"time":"19:12"},"expectedRevision":0}' \
      http://127.0.0.1:3000/api/v1/slots/home-1
 # => {"id":"home-1","widgetId":"dusk","version":1,"family":"medium","params":{…},"revision":1}
+```
+
+设备读取快照时必须带 `family` 查询参数，且要与槽位尺寸一致：
+
+```sh
+curl -H "Authorization: Bearer $DEVICE_TOKEN" \
+     "http://127.0.0.1:3000/api/v1/slots/home-1/snapshot?family=medium"
+# => {"protocol":1,"slotId":"home-1","revision":1,"family":"medium","image":"iVBORw0KGgo…"}
 ```
 
 ## 回退版本
