@@ -3,6 +3,10 @@ import assert from "node:assert/strict"
 import fs from "node:fs/promises"
 import path from "node:path"
 import { createStore, StoreError } from "../server/store.mjs"
+import {
+  validateWidget as realValidateWidget,
+  renderWidget as realRenderWidget
+} from "./helpers/t2-protocol/index.mjs"
 
 const ID_PATTERN = /^[a-zA-Z0-9_-]{1,64}$/
 const FAMILIES = new Set(["small", "medium", "large"])
@@ -98,6 +102,13 @@ function expectStoreError(error, status, code) {
   assert.ok(error.message.length > 0)
 }
 
+async function rejectsStore(promise, status, code) {
+  await assert.rejects(promise, (error) => {
+    expectStoreError(error, status, code)
+    return true
+  })
+}
+
 async function listFilesRecursive(directory) {
   const entries = await fs.readdir(directory, { withFileTypes: true })
   const files = []
@@ -107,6 +118,82 @@ async function listFilesRecursive(directory) {
     else files.push(fullPath)
   }
   return files
+}
+
+function makeRealWidget(id, overrides = {}) {
+  return {
+    protocol: 1,
+    id,
+    name: `Real ${id}`,
+    views: {
+      small:
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 160"><text x="10" y="20">{{label}}</text></svg>',
+      medium:
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 344 160"><text x="10" y="20">{{label}}</text></svg>',
+      large:
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 344 360"><text x="10" y="20">{{label}}</text></svg>'
+    },
+    defaults: { label: "ok" },
+    ...overrides
+  }
+}
+
+function createRaceFs(holdRename) {
+  let releaseRename
+  const releasePromise = new Promise((resolve) => {
+    releaseRename = resolve
+  })
+  let signalReached
+  const reachedRename = new Promise((resolve) => {
+    signalReached = resolve
+  })
+  let signalReady
+  const ready = new Promise((resolve) => {
+    signalReady = resolve
+  })
+  let readySignaled = false
+  const markReady = () => {
+    if (readySignaled) return
+    readySignaled = true
+    signalReady()
+  }
+  let hold = holdRename
+  const impl = {
+    readFile: async (...args) => {
+      const result = await fs.readFile(...args)
+      if (String(args[0]).split(path.sep).includes("slots")) markReady()
+      return result
+    },
+    readdir: async (...args) => {
+      try {
+        const result = await fs.readdir(...args)
+        markReady()
+        return result
+      } catch (error) {
+        markReady()
+        throw error
+      }
+    },
+    mkdir: async (...args) => {
+      try {
+        return await fs.mkdir(...args)
+      } catch (error) {
+        if (error && error.code === "EEXIST") markReady()
+        throw error
+      }
+    },
+    writeFile: (...args) => fs.writeFile(...args),
+    rm: (...args) => fs.rm(...args),
+    rename: async (oldPath, newPath) => {
+      if (hold && String(oldPath).includes(".tmp-")) {
+        hold = false
+        signalReached()
+        await releasePromise
+      }
+      return fs.rename(oldPath, newPath)
+    }
+  }
+  return { fs: impl, reachedRename, ready, release: () => releaseRename() }
 }
 
 test("createStore requires dataDir, validateWidget, and renderWidget", () => {
@@ -216,7 +303,7 @@ test("putSlot creates, updates with CAS, merges defaults, and persists", async (
     revision: 2
   })
 
-  await assert.rejects(
+  await rejectsStore(
     store.putSlot("slot-1", {
       widgetId: "alpha",
       version: 1,
@@ -224,12 +311,10 @@ test("putSlot creates, updates with CAS, merges defaults, and persists", async (
       params: {},
       expectedRevision: 1
     }),
-    (error) => {
-      expectStoreError(error, 409, "REVISION_CONFLICT")
-      return true
-    }
+    409,
+    "REVISION_CONFLICT"
   )
-  await assert.rejects(
+  await rejectsStore(
     store.putSlot("slot-1", {
       widgetId: "alpha",
       version: 1,
@@ -237,12 +322,10 @@ test("putSlot creates, updates with CAS, merges defaults, and persists", async (
       params: {},
       expectedRevision: 0
     }),
-    (error) => {
-      expectStoreError(error, 409, "REVISION_CONFLICT")
-      return true
-    }
+    409,
+    "REVISION_CONFLICT"
   )
-  await assert.rejects(
+  await rejectsStore(
     store.putSlot("missing-slot", {
       widgetId: "alpha",
       version: 1,
@@ -250,10 +333,8 @@ test("putSlot creates, updates with CAS, merges defaults, and persists", async (
       params: {},
       expectedRevision: 1
     }),
-    (error) => {
-      expectStoreError(error, 404, "SLOT_NOT_FOUND")
-      return true
-    }
+    404,
+    "SLOT_NOT_FOUND"
   )
 
   const { store: restarted } = createTestStore(dataDir)
@@ -279,57 +360,46 @@ test("putSlot validates widget/version, family views, params, ids, and revisions
     params: {},
     expectedRevision: 0
   }
-  await assert.rejects(store.putSlot("bad id!", base), (error) => {
-    expectStoreError(error, 422, "INVALID_SLOT")
-    return true
-  })
-  await assert.rejects(store.putSlot("slot-a", { ...base, widgetId: "missing" }), (error) => {
-    expectStoreError(error, 404, "WIDGET_NOT_FOUND")
-    return true
-  })
-  await assert.rejects(store.putSlot("slot-a", { ...base, version: 2 }), (error) => {
-    expectStoreError(error, 404, "WIDGET_VERSION_NOT_FOUND")
-    return true
-  })
-  await assert.rejects(store.putSlot("slot-a", { ...base, family: "large" }), (error) => {
-    expectStoreError(error, 422, "UNSUPPORTED_FAMILY")
-    return true
-  })
-  await assert.rejects(store.putSlot("slot-a", { ...base, family: "huge" }), (error) => {
-    expectStoreError(error, 422, "INVALID_FAMILY")
-    return true
-  })
-  await assert.rejects(store.putSlot("slot-a", { ...base, params: { unknown: "x" } }), (error) => {
-    expectStoreError(error, 422, "INVALID_PARAMS")
-    return true
-  })
-  await assert.rejects(store.putSlot("slot-a", { ...base, params: { label: 5 } }), (error) => {
-    expectStoreError(error, 422, "INVALID_PARAMS")
-    return true
-  })
-  await assert.rejects(
-    store.putSlot("slot-a", { ...base, params: { label: "😀".repeat(513) } }),
-    (error) => {
-      expectStoreError(error, 422, "INVALID_PARAMS")
-      return true
-    }
+  await rejectsStore(store.putSlot("bad id!", base), 422, "INVALID_SLOT")
+  await rejectsStore(
+    store.putSlot("slot-a", { ...base, widgetId: "missing" }),
+    404,
+    "WIDGET_NOT_FOUND"
   )
-  await assert.rejects(store.putSlot("slot-a", { ...base, params: [] }), (error) => {
-    expectStoreError(error, 422, "INVALID_PARAMS")
-    return true
-  })
-  await assert.rejects(store.putSlot("slot-a", { ...base, expectedRevision: -1 }), (error) => {
-    expectStoreError(error, 422, "INVALID_REVISION")
-    return true
-  })
-  await assert.rejects(store.putSlot("slot-a", { ...base, version: 0 }), (error) => {
-    expectStoreError(error, 422, "INVALID_SLOT")
-    return true
-  })
-  await assert.rejects(store.putSlot("slot-a", { ...base, family: undefined }), (error) => {
-    expectStoreError(error, 422, "INVALID_FAMILY")
-    return true
-  })
+  await rejectsStore(
+    store.putSlot("slot-a", { ...base, version: 2 }),
+    404,
+    "WIDGET_VERSION_NOT_FOUND"
+  )
+  await rejectsStore(
+    store.putSlot("slot-a", { ...base, family: "large" }),
+    422,
+    "UNSUPPORTED_FAMILY"
+  )
+  await rejectsStore(store.putSlot("slot-a", { ...base, family: "huge" }), 422, "INVALID_FAMILY")
+  await rejectsStore(
+    store.putSlot("slot-a", { ...base, params: { unknown: "x" } }),
+    422,
+    "INVALID_PARAMS"
+  )
+  await rejectsStore(
+    store.putSlot("slot-a", { ...base, params: { label: 5 } }),
+    422,
+    "INVALID_PARAMS"
+  )
+  await rejectsStore(
+    store.putSlot("slot-a", { ...base, params: { label: "😀".repeat(513) } }),
+    422,
+    "INVALID_PARAMS"
+  )
+  await rejectsStore(store.putSlot("slot-a", { ...base, params: [] }), 422, "INVALID_PARAMS")
+  await rejectsStore(
+    store.putSlot("slot-a", { ...base, expectedRevision: -1 }),
+    422,
+    "INVALID_REVISION"
+  )
+  await rejectsStore(store.putSlot("slot-a", { ...base, version: 0 }), 422, "INVALID_SLOT")
+  await rejectsStore(store.putSlot("slot-a", { ...base, family: undefined }), 422, "INVALID_FAMILY")
   assert.deepEqual(await store.listSlots(), [])
 })
 
@@ -348,6 +418,7 @@ test("snapshot uses slot widget version and params, enforces family match", asyn
     params: { label: "p1" },
     expectedRevision: 0
   })
+  renderCalls.length = 0
   const snapshot1 = await store.getSnapshot("slot-1", "medium")
   assert.deepEqual(snapshot1, {
     protocol: 1,
@@ -368,6 +439,7 @@ test("snapshot uses slot widget version and params, enforces family match", asyn
     params: {},
     expectedRevision: 1
   })
+  renderCalls.length = 0
   const snapshot2 = await store.getSnapshot("slot-1", "large")
   assert.deepEqual(snapshot2, {
     protocol: 1,
@@ -376,30 +448,15 @@ test("snapshot uses slot widget version and params, enforces family match", asyn
     family: "large",
     image: PNG_BASE64
   })
-  assert.deepEqual(renderCalls[1].widget, v2)
-  assert.equal(renderCalls[1].family, "large")
-  assert.deepEqual(renderCalls[1].params, { label: "v2", note: "two" })
+  assert.deepEqual(renderCalls[0].widget, v2)
+  assert.equal(renderCalls[0].family, "large")
+  assert.deepEqual(renderCalls[0].params, { label: "v2", note: "two" })
 
-  await assert.rejects(store.getSnapshot("slot-1", "medium"), (error) => {
-    expectStoreError(error, 409, "FAMILY_MISMATCH")
-    return true
-  })
-  await assert.rejects(store.getSnapshot("slot-1", undefined), (error) => {
-    expectStoreError(error, 422, "INVALID_FAMILY")
-    return true
-  })
-  await assert.rejects(store.getSnapshot("slot-1", "extraLarge"), (error) => {
-    expectStoreError(error, 422, "INVALID_FAMILY")
-    return true
-  })
-  await assert.rejects(store.getSnapshot("missing-slot", "medium"), (error) => {
-    expectStoreError(error, 404, "SLOT_NOT_FOUND")
-    return true
-  })
-  await assert.rejects(store.getSnapshot("bad id!", "medium"), (error) => {
-    expectStoreError(error, 422, "INVALID_SLOT")
-    return true
-  })
+  await rejectsStore(store.getSnapshot("slot-1", "medium"), 409, "FAMILY_MISMATCH")
+  await rejectsStore(store.getSnapshot("slot-1", undefined), 422, "INVALID_FAMILY")
+  await rejectsStore(store.getSnapshot("slot-1", "extraLarge"), 422, "INVALID_FAMILY")
+  await rejectsStore(store.getSnapshot("missing-slot", "medium"), 404, "SLOT_NOT_FOUND")
+  await rejectsStore(store.getSnapshot("bad id!", "medium"), 422, "INVALID_SLOT")
 })
 
 test("preview validates widget, family, params and delegates rendering", async (t) => {
@@ -426,22 +483,10 @@ test("preview validates widget, family, params and delegates rendering", async (
       medium: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 344 160"></svg>'
     }
   })
-  await assert.rejects(store.preview(noLarge, "large"), (error) => {
-    expectStoreError(error, 422, "UNSUPPORTED_FAMILY")
-    return true
-  })
-  await assert.rejects(store.preview(widget, "medium", { unknown: "x" }), (error) => {
-    expectStoreError(error, 422, "INVALID_PARAMS")
-    return true
-  })
-  await assert.rejects(store.preview({ protocol: 2 }, "medium"), (error) => {
-    expectStoreError(error, 422, "INVALID_WIDGET")
-    return true
-  })
-  await assert.rejects(store.preview(widget, "huge"), (error) => {
-    expectStoreError(error, 422, "INVALID_FAMILY")
-    return true
-  })
+  await rejectsStore(store.preview(noLarge, "large"), 422, "UNSUPPORTED_FAMILY")
+  await rejectsStore(store.preview(widget, "medium", { unknown: "x" }), 422, "INVALID_PARAMS")
+  await rejectsStore(store.preview({ protocol: 2 }, "medium"), 422, "INVALID_WIDGET")
+  await rejectsStore(store.preview(widget, "huge"), 422, "INVALID_FAMILY")
   assert.equal(renderCalls.length, 1)
 })
 
@@ -465,10 +510,7 @@ test("render failures and invalid renderer output are exposed explicitly", async
     validateWidget,
     renderWidget: () => "data:image/png;base64,abc"
   })
-  await assert.rejects(invalidStore.preview(widget, "medium"), (error) => {
-    expectStoreError(error, 500, "RENDER_FAILED")
-    return true
-  })
+  await rejectsStore(invalidStore.preview(widget, "medium"), 500, "RENDER_FAILED")
 })
 
 test("concurrent widget writes allocate distinct versions", async (t) => {
@@ -602,14 +644,12 @@ test("atomic write failures leave old state intact, clean temp files, and allow 
 
   for (const mode of ["write", "rename"]) {
     failMode = mode
-    await assert.rejects(
+    await rejectsStore(
       store.putWidget(makeWidget("alpha", { name: `failed-${mode}` })),
-      (error) => {
-        expectStoreError(error, 500, "STORE_WRITE_FAILED")
-        return true
-      }
+      500,
+      "STORE_WRITE_FAILED"
     )
-    await assert.rejects(
+    await rejectsStore(
       store.putSlot("slot-a", {
         widgetId: "alpha",
         version: 1,
@@ -617,10 +657,8 @@ test("atomic write failures leave old state intact, clean temp files, and allow 
         params: { label: `changed-${mode}` },
         expectedRevision: 1
       }),
-      (error) => {
-        expectStoreError(error, 500, "STORE_WRITE_FAILED")
-        return true
-      }
+      500,
+      "STORE_WRITE_FAILED"
     )
     assert.deepEqual(await store.listWidgets(), [{ widget: widgetV1, version: 1 }])
     const slots = await store.listSlots()
@@ -659,43 +697,219 @@ test("corrupted persistence is reported explicitly, not skipped", async (t) => {
     params: {},
     expectedRevision: 0
   })
-  const slotFile = path.join(dataDir, "slots", "slot-a.json")
-  const widgetFile = path.join(dataDir, "widgets", "alpha", "1.json")
+  const files = await listFilesRecursive(dataDir)
+  const slotFile = files.find(
+    (file) => file.split(path.sep).includes("slots") && path.basename(file).endsWith(".json")
+  )
+  const widgetFile = files.find(
+    (file) => file.split(path.sep).includes("widgets") && path.basename(file) === "1.json"
+  )
+  assert.ok(slotFile)
+  assert.ok(widgetFile)
   const slotText = await fs.readFile(slotFile, "utf8")
   const widgetText = await fs.readFile(widgetFile, "utf8")
 
   await fs.writeFile(slotFile, "{broken", "utf8")
-  await assert.rejects(store.listSlots(), (error) => {
-    expectStoreError(error, 500, "STORE_CORRUPTED")
-    return true
-  })
-  await assert.rejects(store.getSnapshot("slot-a", "medium"), (error) => {
-    expectStoreError(error, 500, "STORE_CORRUPTED")
-    return true
-  })
+  await rejectsStore(store.listSlots(), 500, "STORE_CORRUPTED")
+  await rejectsStore(store.getSnapshot("slot-a", "medium"), 500, "STORE_CORRUPTED")
   await fs.writeFile(slotFile, slotText, "utf8")
 
   await fs.writeFile(widgetFile, "{broken", "utf8")
-  await assert.rejects(store.listWidgets(), (error) => {
-    expectStoreError(error, 500, "STORE_CORRUPTED")
-    return true
-  })
-  await assert.rejects(store.getSnapshot("slot-a", "medium"), (error) => {
-    expectStoreError(error, 500, "STORE_CORRUPTED")
-    return true
-  })
+  await rejectsStore(store.listWidgets(), 500, "STORE_CORRUPTED")
+  await rejectsStore(store.getSnapshot("slot-a", "medium"), 500, "STORE_CORRUPTED")
 
   await fs.writeFile(
     widgetFile,
     JSON.stringify({ version: 1, widget: makeWidget("alpha", { protocol: 2 }) }),
     "utf8"
   )
-  await assert.rejects(store.listWidgets(), (error) => {
-    expectStoreError(error, 500, "STORE_CORRUPTED")
-    return true
-  })
+  await rejectsStore(store.listWidgets(), 500, "STORE_CORRUPTED")
   await fs.writeFile(widgetFile, widgetText, "utf8")
   assert.equal((await store.listWidgets()).length, 1)
+})
+
+test("real protocol rejects unrenderable params before writing or previewing", async (t) => {
+  const dataDir = await makeDataDir(t)
+  const store = createStore({
+    dataDir,
+    validateWidget: realValidateWidget,
+    renderWidget: realRenderWidget
+  })
+  const widget = makeRealWidget("real")
+  await store.putWidget(widget)
+  const base = { widgetId: "real", version: 1, family: "medium", expectedRevision: 0 }
+
+  await rejectsStore(
+    store.putSlot("slot-real", { ...base, params: { label: "\u0001" } }),
+    422,
+    "INVALID_PARAMS"
+  )
+  assert.deepEqual(await store.listSlots(), [])
+  await rejectsStore(store.preview(widget, "medium", { label: "\u0001" }), 422, "INVALID_PARAMS")
+
+  const created = await store.putSlot("slot-real", { ...base, params: { label: "ok" } })
+  assert.equal(created.revision, 1)
+  await rejectsStore(
+    store.putSlot("slot-real", {
+      ...base,
+      expectedRevision: 1,
+      params: { label: "\u0001" }
+    }),
+    422,
+    "INVALID_PARAMS"
+  )
+  const slots = await store.listSlots()
+  assert.equal(slots[0].revision, 1)
+  assert.equal(slots[0].params.label, "ok")
+  assert.ok(
+    (await store.preview(widget, "medium", { label: "ok" })).image.startsWith("iVBORw0KGgo")
+  )
+  assert.ok((await store.getSnapshot("slot-real", "medium")).image.startsWith("iVBORw0KGgo"))
+
+  const xml11 = makeRealWidget("real11", {
+    views: {
+      medium:
+        '<?xml version="1.1"?><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 344 160"><text x="10" y="20">{{label}}</text></svg>'
+    }
+  })
+  await store.putWidget(xml11)
+  await rejectsStore(
+    store.putSlot("slot-real11", {
+      widgetId: "real11",
+      version: 1,
+      family: "medium",
+      params: { label: "\u007f" },
+      expectedRevision: 0
+    }),
+    422,
+    "INVALID_PARAMS"
+  )
+
+  const huge = makeRealWidget("huge", {
+    views: {
+      medium: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 344 160"><text x="10" y="20">${"a".repeat(65000)}{{label}}</text></svg>`
+    }
+  })
+  await store.putWidget(huge)
+  await rejectsStore(
+    store.putSlot("slot-huge", {
+      widgetId: "huge",
+      version: 1,
+      family: "medium",
+      params: { label: "x".repeat(512) },
+      expectedRevision: 0
+    }),
+    422,
+    "INVALID_PARAMS"
+  )
+  assert.equal(
+    (await store.listSlots()).some((slot) => slot.id === "slot-huge"),
+    false
+  )
+})
+
+test("two independent stores serialize concurrent widget uploads and slot CAS", async (t) => {
+  const dataDir = await makeDataDir(t)
+  const setup = createTestStore(dataDir).store
+  await setup.putWidget(makeWidget("alpha"))
+  await setup.putSlot("slot-a", {
+    widgetId: "alpha",
+    version: 1,
+    family: "medium",
+    params: { label: "stable" },
+    expectedRevision: 0
+  })
+
+  const uploadA = createRaceFs(true)
+  const uploadB = createRaceFs(false)
+  const uploadStoreA = createTestStore(dataDir, { fs: uploadA.fs }).store
+  const uploadStoreB = createTestStore(dataDir, { fs: uploadB.fs }).store
+  const pendingUploadA = uploadStoreA.putWidget(makeWidget("alpha", { name: "A" }))
+  await uploadA.reachedRename
+  const pendingUploadB = uploadStoreB.putWidget(makeWidget("alpha", { name: "B" }))
+  await uploadB.ready
+  uploadA.release()
+  const uploads = await Promise.all([pendingUploadA, pendingUploadB])
+  assert.deepEqual(
+    uploads.map((entry) => entry.version).sort((a, b) => a - b),
+    [2, 3]
+  )
+  assert.equal((await uploadStoreA.listWidgets()).length, 3)
+
+  const slotA = createRaceFs(true)
+  const slotB = createRaceFs(false)
+  const slotStoreA = createTestStore(dataDir, { fs: slotA.fs }).store
+  const slotStoreB = createTestStore(dataDir, { fs: slotB.fs }).store
+  const pendingSlotA = slotStoreA.putSlot("slot-a", {
+    widgetId: "alpha",
+    version: 1,
+    family: "medium",
+    params: { label: "from-a" },
+    expectedRevision: 1
+  })
+  await slotA.reachedRename
+  const pendingSlotB = slotStoreB.putSlot("slot-a", {
+    widgetId: "alpha",
+    version: 1,
+    family: "medium",
+    params: { label: "from-b" },
+    expectedRevision: 1
+  })
+  await slotB.ready
+  slotA.release()
+  const outcomes = await Promise.allSettled([pendingSlotA, pendingSlotB])
+  const fulfilled = outcomes.filter((outcome) => outcome.status === "fulfilled")
+  const rejected = outcomes.filter((outcome) => outcome.status === "rejected")
+  assert.equal(fulfilled.length, 1)
+  assert.equal(fulfilled[0].value.revision, 2)
+  assert.equal(rejected.length, 1)
+  expectStoreError(rejected[0].reason, 409, "REVISION_CONFLICT")
+  const slots = await slotStoreA.listSlots()
+  assert.equal(slots[0].revision, 2)
+  assert.equal(slots[0].params.label, fulfilled[0].value.params.label)
+})
+
+test("case-sensitive widget and slot ids stay isolated across restarts", async (t) => {
+  const dataDir = await makeDataDir(t)
+  const store = createTestStore(dataDir).store
+  assert.equal((await store.putWidget(makeWidget("Alpha", { name: "Upper" }))).version, 1)
+  assert.equal((await store.putWidget(makeWidget("alpha", { name: "Lower" }))).version, 1)
+  assert.equal((await store.putWidget(makeWidget("Alpha", { name: "Upper2" }))).version, 2)
+  assert.equal((await store.putWidget(makeWidget("alpha", { name: "Lower2" }))).version, 2)
+  await store.putSlot("Slot", {
+    widgetId: "Alpha",
+    version: 1,
+    family: "medium",
+    params: { label: "U" },
+    expectedRevision: 0
+  })
+  await store.putSlot("slot", {
+    widgetId: "alpha",
+    version: 1,
+    family: "small",
+    params: { label: "L" },
+    expectedRevision: 0
+  })
+
+  const restarted = createTestStore(dataDir).store
+  assert.deepEqual(
+    (await restarted.listWidgets()).map((entry) => [entry.widget.id, entry.version]),
+    [
+      ["Alpha", 1],
+      ["Alpha", 2],
+      ["alpha", 1],
+      ["alpha", 2]
+    ]
+  )
+  assert.deepEqual(
+    (await restarted.listSlots()).map((slot) => [slot.id, slot.widgetId, slot.family]),
+    [
+      ["Slot", "Alpha", "medium"],
+      ["slot", "alpha", "small"]
+    ]
+  )
+  assert.equal((await restarted.getSnapshot("Slot", "medium")).slotId, "Slot")
+  assert.equal((await restarted.getSnapshot("slot", "small")).slotId, "slot")
 })
 
 test("separate data directories and slots/widgets remain isolated", async (t) => {

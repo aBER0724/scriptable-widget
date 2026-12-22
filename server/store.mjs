@@ -6,6 +6,9 @@ const ID_PATTERN = /^[a-zA-Z0-9_-]{1,64}$/
 const FAMILY_SET = new Set(["small", "medium", "large"])
 const IMAGE_BASE64 = /^[A-Za-z0-9+/]+={0,2}$/
 const MAX_PARAM_LENGTH = 512
+const LOCK_DIRECTORY = ".store.lock"
+const LOCK_TIMEOUT_MS = 5000
+const LOCK_RETRY_MS = 2
 
 export class StoreError extends Error {
   constructor(status, code, message, options) {
@@ -38,6 +41,61 @@ function corrupted(message, cause) {
   return new StoreError(500, "STORE_CORRUPTED", message, cause ? { cause } : undefined)
 }
 
+function encodeStorageId(id) {
+  return Buffer.from(id, "utf8").toString("hex")
+}
+
+function decodeStorageId(encoded) {
+  if (
+    typeof encoded !== "string" ||
+    encoded.length === 0 ||
+    encoded.length % 2 !== 0 ||
+    !/^[0-9a-f]+$/.test(encoded)
+  ) {
+    throw corrupted(`Invalid storage id encoding: ${encoded}`)
+  }
+  const id = Buffer.from(encoded, "hex").toString("utf8")
+  if (!ID_PATTERN.test(id) || encodeStorageId(id) !== encoded) {
+    throw corrupted(`Invalid storage id encoding: ${encoded}`)
+  }
+  return id
+}
+
+function viewIsXml11(widget, family) {
+  const svg =
+    isPlainObject(widget.views) && typeof widget.views[family] === "string"
+      ? widget.views[family]
+      : ""
+  const declaration = /^\s*<\?xml\b[^>]*\bversion\s*=\s*["']([^"']+)["']/i.exec(svg)
+  return Boolean(declaration && declaration[1] === "1.1")
+}
+
+function isValidXmlText(value, xml11) {
+  for (const character of value) {
+    const code = character.codePointAt(0)
+    if (code === 0x9 || code === 0xa || code === 0xd) continue
+    if (code < 0x20) return false
+    if (xml11) {
+      if (code >= 0x7f && code <= 0x84) return false
+      if (code === 0x85) continue
+      if (code >= 0x86 && code <= 0x9f) return false
+    }
+    if (code >= 0x20 && code <= 0xd7ff) continue
+    if (code >= 0xe000 && code <= 0xfffd) continue
+    if (code >= 0x10000 && code <= 0x10ffff) continue
+    return false
+  }
+  return true
+}
+
+function isParamRenderError(error) {
+  return error instanceof Error && /^Invalid (?:params|SVG):/.test(error.message)
+}
+
+function delay(milliseconds) {
+  return new Promise((resolve) => setTimeout(resolve, milliseconds))
+}
+
 function validateSlotId(slotId) {
   if (typeof slotId !== "string" || !ID_PATTERN.test(slotId)) {
     throw new StoreError(422, "INVALID_SLOT", "Invalid slot id")
@@ -68,13 +126,14 @@ function parseSlotInput(input) {
   return { widgetId, version, family, params: params ?? {}, expectedRevision }
 }
 
-function normalizeParams(widget, rawParams) {
+function normalizeParams(widget, rawParams, family) {
   const defaults = widget.defaults
   if (!isPlainObject(defaults)) throw corrupted("Stored widget defaults are invalid")
   const provided = rawParams ?? {}
   if (!isPlainObject(provided)) {
     throw new StoreError(422, "INVALID_PARAMS", "Params must be an object")
   }
+  const xml11 = viewIsXml11(widget, family)
   for (const [key, value] of Object.entries(provided)) {
     if (!hasOwn(defaults, key)) {
       throw new StoreError(422, "INVALID_PARAMS", `Unknown parameter: ${key}`)
@@ -84,6 +143,13 @@ function normalizeParams(widget, rawParams) {
     }
     if (codePointLength(value) > MAX_PARAM_LENGTH) {
       throw new StoreError(422, "INVALID_PARAMS", `Parameter ${key} exceeds 512 characters`)
+    }
+    if (!isValidXmlText(value, xml11)) {
+      throw new StoreError(
+        422,
+        "INVALID_PARAMS",
+        `Parameter ${key} contains characters that cannot be rendered`
+      )
     }
   }
   const effective = {}
@@ -197,8 +263,71 @@ export function createStore({ dataDir, validateWidget, renderWidget, fs: fsImpl 
   const slotsDir = path.join(rootDir, "slots")
   let writeTail = Promise.resolve()
 
+  async function acquireStoreLock() {
+    const lockPath = path.join(rootDir, LOCK_DIRECTORY)
+    try {
+      await fsImpl.mkdir(rootDir, { recursive: true })
+    } catch (error) {
+      throw new StoreError(
+        500,
+        "STORE_LOCK_FAILED",
+        `Failed to prepare data directory: ${error instanceof Error ? error.message : String(error)}`,
+        { cause: error }
+      )
+    }
+    const deadline = Date.now() + LOCK_TIMEOUT_MS
+    while (true) {
+      try {
+        await fsImpl.mkdir(lockPath, { recursive: false })
+        return async () => {
+          try {
+            await fsImpl.rm(lockPath, { recursive: true, force: true })
+          } catch (error) {
+            throw new StoreError(
+              500,
+              "STORE_LOCK_FAILED",
+              `Failed to release store lock: ${error instanceof Error ? error.message : String(error)}`,
+              { cause: error }
+            )
+          }
+        }
+      } catch (error) {
+        if (!error || error.code !== "EEXIST") {
+          throw new StoreError(
+            500,
+            "STORE_LOCK_FAILED",
+            `Failed to acquire store lock: ${error instanceof Error ? error.message : String(error)}`,
+            { cause: error }
+          )
+        }
+        if (Date.now() >= deadline) {
+          throw new StoreError(500, "STORE_LOCK_TIMEOUT", "Timed out waiting for store lock")
+        }
+        await delay(LOCK_RETRY_MS)
+      }
+    }
+  }
+
   function withWriteLock(operation) {
-    const result = writeTail.then(operation, operation)
+    const run = async () => {
+      const release = await acquireStoreLock()
+      let result
+      let failure = null
+      try {
+        result = await operation()
+      } catch (error) {
+        failure = error
+      }
+      try {
+        await release()
+      } catch (releaseError) {
+        if (failure) console.error("store: failed to release lock after error", releaseError)
+        else failure = releaseError
+      }
+      if (failure) throw failure
+      return result
+    }
+    const result = writeTail.then(run, run)
     writeTail = result.then(
       () => undefined,
       () => undefined
@@ -207,7 +336,7 @@ export function createStore({ dataDir, validateWidget, renderWidget, fs: fsImpl 
   }
 
   function widgetDir(widgetId) {
-    return path.join(widgetsDir, widgetId)
+    return path.join(widgetsDir, encodeStorageId(widgetId))
   }
 
   function widgetFilePath(widgetId, version) {
@@ -215,7 +344,7 @@ export function createStore({ dataDir, validateWidget, renderWidget, fs: fsImpl 
   }
 
   function slotFilePath(slotId) {
-    return path.join(slotsDir, `${slotId}.json`)
+    return path.join(slotsDir, `${encodeStorageId(slotId)}.json`)
   }
 
   async function listDirectory(directory) {
@@ -318,11 +447,19 @@ export function createStore({ dataDir, validateWidget, renderWidget, fs: fsImpl 
     return parseStoredSlot(read.value, slotId, filePath)
   }
 
-  async function renderImage(widget, family, params) {
+  async function renderImage(widget, family, params, paramErrorsAs422 = false) {
     let image
     try {
       image = await renderWidget(widget, family, params)
     } catch (error) {
+      if (paramErrorsAs422 && isParamRenderError(error)) {
+        throw new StoreError(
+          422,
+          "INVALID_PARAMS",
+          error instanceof Error ? error.message : "Invalid params",
+          { cause: error }
+        )
+      }
       throw new StoreError(
         500,
         "RENDER_FAILED",
@@ -364,10 +501,10 @@ export function createStore({ dataDir, validateWidget, renderWidget, fs: fsImpl 
     const ids = []
     for (const entry of entries) {
       if (entry.name.startsWith(".")) continue
-      if (!entry.isDirectory() || !ID_PATTERN.test(entry.name)) {
+      if (!entry.isDirectory()) {
         throw corrupted(`Unexpected entry in widgets directory: ${entry.name}`)
       }
-      ids.push(entry.name)
+      ids.push(decodeStorageId(entry.name))
     }
     ids.sort(compareIds)
     const result = []
@@ -393,7 +530,8 @@ export function createStore({ dataDir, validateWidget, renderWidget, fs: fsImpl 
           `Widget ${parsed.widgetId}@${parsed.version} does not declare view: ${parsed.family}`
         )
       }
-      const effectiveParams = normalizeParams(storedWidget.widget, parsed.params)
+      const effectiveParams = normalizeParams(storedWidget.widget, parsed.params, parsed.family)
+      await renderImage(storedWidget.widget, parsed.family, effectiveParams, true)
       const existing = await readSlotFile(slotId)
       let revision
       if (parsed.expectedRevision === 0) {
@@ -435,10 +573,7 @@ export function createStore({ dataDir, validateWidget, renderWidget, fs: fsImpl 
       if (!entry.isFile() || !entry.name.endsWith(".json")) {
         throw corrupted(`Unexpected entry in slots directory: ${entry.name}`)
       }
-      const slotId = entry.name.slice(0, -5)
-      if (!ID_PATTERN.test(slotId)) {
-        throw corrupted(`Invalid slot file name: ${entry.name}`)
-      }
+      const slotId = decodeStorageId(entry.name.slice(0, -5))
       const slot = await readSlotFile(slotId)
       if (!slot) throw corrupted(`Slot file disappeared: ${entry.name}`)
       slots.push(slot)
@@ -469,7 +604,7 @@ export function createStore({ dataDir, validateWidget, renderWidget, fs: fsImpl 
     }
     let params
     try {
-      params = normalizeParams(storedWidget.widget, slot.params)
+      params = normalizeParams(storedWidget.widget, slot.params, slot.family)
     } catch (error) {
       throw corrupted(`Stored slot ${slotId} has invalid params`, error)
     }
@@ -491,8 +626,8 @@ export function createStore({ dataDir, validateWidget, renderWidget, fs: fsImpl 
     if (!hasView(validated, family)) {
       throw new StoreError(422, "UNSUPPORTED_FAMILY", `Widget does not declare view: ${family}`)
     }
-    const effectiveParams = normalizeParams(validated, params)
-    const image = await renderImage(validated, family, effectiveParams)
+    const effectiveParams = normalizeParams(validated, params, family)
+    const image = await renderImage(validated, family, effectiveParams, true)
     return { image }
   }
 
