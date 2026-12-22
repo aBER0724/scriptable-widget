@@ -331,6 +331,46 @@ test(
   }
 )
 
+test(
+  "oversized response aborts the request without waiting for a hanging cancel",
+  { timeout: 1000 },
+  async () => {
+    let requestSignal = null
+    let cancelled = false
+    let reads = 0
+    const chunk = new Uint8Array(64 * 1024).fill(120)
+    const body = {
+      getReader() {
+        return {
+          read() {
+            reads += 1
+            return Promise.resolve({ done: false, value: chunk })
+          },
+          cancel() {
+            cancelled = true
+            return new Promise(() => undefined)
+          },
+          releaseLock() {}
+        }
+      }
+    }
+    const fetchImpl = async (...args) => {
+      requestSignal = args[1].signal
+      return { ok: true, status: 200, body }
+    }
+    const { validateWidget, calls: validatorCalls } = makeValidator()
+    const generator = createGenerator({ env: ENV, fetchImpl, validateWidget, timeoutMs: 10000 })
+    await rejectsGenerate(generator.generate("draw"), {
+      status: 502,
+      code: "MODEL_RESPONSE_TOO_LARGE"
+    })
+    assert.equal(requestSignal.aborted, true)
+    assert.equal(cancelled, true)
+    assert.equal(reads, 5)
+    assert.equal(validatorCalls.length, 0)
+  }
+)
+
 test("timeouts abort the transport and report a distinct timeout error", async () => {
   let seenSignal = null
   const hangingFetch = (...args) => {
