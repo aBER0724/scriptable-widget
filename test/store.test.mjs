@@ -2,186 +2,24 @@ import test from "node:test"
 import assert from "node:assert/strict"
 import fs from "node:fs/promises"
 import path from "node:path"
-import { createStore, StoreError } from "../server/store.mjs"
+import { createStore } from "../server/store.mjs"
 import {
   validateWidget as realValidateWidget,
   renderWidget as realRenderWidget
 } from "../protocol/index.mjs"
-
-const ID_PATTERN = /^[a-zA-Z0-9_-]{1,64}$/
-const FAMILIES = new Set(["small", "medium", "large"])
-const PNG_BASE64 =
-  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9ZQmcAAAAASUVORK5CYII="
-
-function validateWidget(widget) {
-  if (!widget || typeof widget !== "object" || Array.isArray(widget)) {
-    throw new Error("widget must be an object")
-  }
-  if (widget.protocol !== 1) throw new Error("unsupported protocol")
-  if (typeof widget.id !== "string" || !ID_PATTERN.test(widget.id)) {
-    throw new Error("invalid widget id")
-  }
-  if (typeof widget.name !== "string" || widget.name.length === 0) {
-    throw new Error("invalid widget name")
-  }
-  if (!widget.views || typeof widget.views !== "object" || Array.isArray(widget.views)) {
-    throw new Error("invalid views")
-  }
-  const families = Object.keys(widget.views)
-  if (families.length === 0) throw new Error("views must not be empty")
-  for (const family of families) {
-    if (!FAMILIES.has(family)) throw new Error(`unsupported family: ${family}`)
-    if (typeof widget.views[family] !== "string" || widget.views[family].length === 0) {
-      throw new Error(`invalid view: ${family}`)
-    }
-  }
-  if (!widget.defaults || typeof widget.defaults !== "object" || Array.isArray(widget.defaults)) {
-    throw new Error("invalid defaults")
-  }
-  for (const [key, value] of Object.entries(widget.defaults)) {
-    if (typeof key !== "string" || typeof value !== "string") {
-      throw new Error("invalid default value")
-    }
-  }
-  return widget
-}
-
-function makeWidget(id, overrides = {}) {
-  return {
-    protocol: 1,
-    id,
-    name: `Widget ${id}`,
-    views: {
-      small:
-        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 160"><text>{{label}}</text></svg>',
-      medium:
-        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 344 160"><text>{{label}}</text></svg>',
-      large:
-        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 344 360"><text>{{label}}</text></svg>'
-    },
-    defaults: { label: "hello", note: "default" },
-    ...overrides
-  }
-}
-
-async function makeDataDir(t) {
-  const tempRoot = path.resolve(import.meta.dirname, "..", ".tmp")
-  await fs.mkdir(tempRoot, { recursive: true })
-  const dataDir = await fs.mkdtemp(path.join(tempRoot, "store-test-"))
-  t.after(() => fs.rm(dataDir, { recursive: true, force: true }))
-  return dataDir
-}
-
-function createTestStore(dataDir, options = {}) {
-  const renderCalls = []
-  const validateCalls = []
-  const store = createStore({
-    dataDir,
-    validateWidget:
-      options.validateWidget ||
-      ((widget) => {
-        validateCalls.push(widget)
-        return validateWidget(widget)
-      }),
-    renderWidget:
-      options.renderWidget ||
-      ((widget, family, params) => {
-        renderCalls.push({ widget, family, params: { ...params } })
-        return PNG_BASE64
-      }),
-    fs: options.fs
-  })
-  return { store, renderCalls, validateCalls }
-}
-
-function expectStoreError(error, status, code) {
-  assert.ok(error instanceof StoreError, `expected StoreError, got ${error}`)
-  assert.equal(error.status, status)
-  if (code) assert.equal(error.code, code)
-  assert.equal(typeof error.message, "string")
-  assert.ok(error.message.length > 0)
-}
-
-async function rejectsStore(promise, status, code) {
-  await assert.rejects(promise, (error) => {
-    expectStoreError(error, status, code)
-    return true
-  })
-}
-
-async function listFilesRecursive(directory) {
-  const entries = await fs.readdir(directory, { withFileTypes: true })
-  const files = []
-  for (const entry of entries) {
-    const fullPath = path.join(directory, entry.name)
-    if (entry.isDirectory()) files.push(...(await listFilesRecursive(fullPath)))
-    else files.push(fullPath)
-  }
-  return files
-}
-
-function makeRealWidget(id, overrides = {}) {
-  return {
-    protocol: 1,
-    id,
-    name: `Real ${id}`,
-    views: {
-      small:
-        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 160"><text x="10" y="20">{{label}}</text></svg>',
-      medium:
-        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 344 160"><text x="10" y="20">{{label}}</text></svg>',
-      large:
-        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 344 360"><text x="10" y="20">{{label}}</text></svg>'
-    },
-    defaults: { label: "ok" },
-    ...overrides
-  }
-}
-
-function createRaceFs(holdRename) {
-  let releaseRename
-  const releasePromise = new Promise((resolve) => {
-    releaseRename = resolve
-  })
-  let signalReached
-  const reachedRename = new Promise((resolve) => {
-    signalReached = resolve
-  })
-  const events = []
-  let hold = holdRename
-  const impl = {
-    readFile: async (...args) => {
-      events.push("readFile")
-      return fs.readFile(...args)
-    },
-    readdir: async (...args) => {
-      events.push("readdir")
-      return fs.readdir(...args)
-    },
-    mkdir: async (...args) => {
-      events.push("mkdir")
-      return fs.mkdir(...args)
-    },
-    writeFile: async (...args) => {
-      events.push("writeFile")
-      return fs.writeFile(...args)
-    },
-    rm: async (...args) => {
-      events.push("rm")
-      return fs.rm(...args)
-    },
-    rename: async (oldPath, newPath) => {
-      events.push("rename")
-      if (hold && String(oldPath).includes(".tmp-")) {
-        hold = false
-        signalReached()
-        await releasePromise
-      }
-      return fs.rename(oldPath, newPath)
-    }
-  }
-  return { fs: impl, reachedRename, release: () => releaseRename(), events }
-}
+import {
+  PNG_BASE64,
+  validateWidget,
+  makeWidget,
+  makeDataDir,
+  createTestStore,
+  expectStoreError,
+  rejectsStore,
+  listFilesRecursive,
+  makeRealWidget,
+  createRaceFs,
+  createDirAlias
+} from "./helpers/store-fixtures.mjs"
 
 test("createStore requires dataDir, validateWidget, and renderWidget", () => {
   assert.throws(() => createStore({ validateWidget, renderWidget: () => PNG_BASE64 }), TypeError)
@@ -603,6 +441,8 @@ test("atomic write failures leave old state intact, clean temp files, and allow 
     readFile: (...args) => fs.readFile(...args),
     readdir: (...args) => fs.readdir(...args),
     mkdir: (...args) => fs.mkdir(...args),
+    stat: (...args) => fs.stat(...args),
+    realpath: (...args) => fs.realpath(...args),
     rm: (...args) => fs.rm(...args),
     writeFile: async (filePath, data, options) => {
       if (failMode === "write" && String(filePath).includes(".tmp-")) {
@@ -858,6 +698,123 @@ test("two independent stores serialize concurrent widget uploads and slot CAS", 
   const slots = await slotStoreA.listSlots()
   assert.equal(slots[0].revision, 2)
   assert.equal(slots[0].params.label, fulfilled[0].value.params.label)
+})
+
+test("same existing directory aliases serialize concurrent uploads and slot CAS", async (t) => {
+  const dataDir = await makeDataDir(t)
+  const symlinkAlias = `${dataDir}-link`
+  await createDirAlias(dataDir, symlinkAlias)
+  t.after(() => fs.rm(symlinkAlias, { recursive: true, force: true }))
+  const aliases = [symlinkAlias]
+  const upper = path.join(path.dirname(dataDir), path.basename(dataDir).toUpperCase())
+  if (upper !== dataDir) {
+    try {
+      const [original, alias] = await Promise.all([
+        fs.stat(dataDir, { bigint: true }),
+        fs.stat(upper, { bigint: true })
+      ])
+      if (original.dev === alias.dev && original.ino === alias.ino) aliases.push(upper)
+    } catch (error) {
+      if (!error || error.code !== "ENOENT") throw error
+    }
+  }
+
+  for (const [index, alias] of aliases.entries()) {
+    const widgetId = `alias-${index}`
+    const slotId = `slot-alias-${index}`
+    const setup = createTestStore(dataDir).store
+    await setup.putWidget(makeWidget(widgetId))
+    await setup.putSlot(slotId, {
+      widgetId,
+      version: 1,
+      family: "medium",
+      params: { label: "stable" },
+      expectedRevision: 0
+    })
+
+    const uploadA = createRaceFs(true)
+    const uploadB = createRaceFs(false)
+    const uploadStoreA = createTestStore(dataDir, { fs: uploadA.fs }).store
+    const uploadStoreB = createTestStore(alias, { fs: uploadB.fs }).store
+    const pendingUploadA = uploadStoreA.putWidget(makeWidget(widgetId, { name: "A" }))
+    await uploadA.reachedRename
+    const pendingUploadB = uploadStoreB.putWidget(makeWidget(widgetId, { name: "B" }))
+    await Promise.resolve()
+    const uploadEvents = [...uploadB.events]
+    uploadA.release()
+    const uploads = await Promise.all([pendingUploadA, pendingUploadB])
+    assert.deepEqual(uploadEvents, [])
+    assert.deepEqual(
+      uploads.map((entry) => entry.version).sort((a, b) => a - b),
+      [2, 3]
+    )
+
+    const slotA = createRaceFs(true)
+    const slotB = createRaceFs(false)
+    const slotStoreA = createTestStore(dataDir, { fs: slotA.fs }).store
+    const slotStoreB = createTestStore(alias, { fs: slotB.fs }).store
+    const pendingSlotA = slotStoreA.putSlot(slotId, {
+      widgetId,
+      version: 1,
+      family: "medium",
+      params: { label: "from-a" },
+      expectedRevision: 1
+    })
+    await slotA.reachedRename
+    const pendingSlotB = slotStoreB.putSlot(slotId, {
+      widgetId,
+      version: 1,
+      family: "medium",
+      params: { label: "from-b" },
+      expectedRevision: 1
+    })
+    await Promise.resolve()
+    const slotEvents = [...slotB.events]
+    slotA.release()
+    const outcomes = await Promise.allSettled([pendingSlotA, pendingSlotB])
+    assert.deepEqual(slotEvents, [])
+    const fulfilled = outcomes.filter((outcome) => outcome.status === "fulfilled")
+    const rejected = outcomes.filter((outcome) => outcome.status === "rejected")
+    assert.equal(fulfilled.length, 1)
+    assert.equal(fulfilled[0].value.revision, 2)
+    assert.equal(rejected.length, 1)
+    expectStoreError(rejected[0].reason, 409, "REVISION_CONFLICT")
+    const slots = await slotStoreA.listSlots()
+    assert.equal(slots.find((slot) => slot.id === slotId).revision, 2)
+    assert.equal(
+      slots.find((slot) => slot.id === slotId).params.label,
+      fulfilled[0].value.params.label
+    )
+  }
+})
+
+test("newly created directory aliases serialize concurrent uploads", async (t) => {
+  const parent = await makeDataDir(t)
+  const realParent = path.join(parent, "real-parent")
+  await fs.mkdir(realParent)
+  const parentAlias = path.join(parent, "parent-alias")
+  await createDirAlias(realParent, parentAlias)
+  t.after(() => fs.rm(parentAlias, { recursive: true, force: true }))
+  const dataDirA = path.join(realParent, "new-store")
+  const dataDirB = path.join(parentAlias, "new-store")
+
+  const uploadA = createRaceFs(true)
+  const uploadB = createRaceFs(false)
+  const storeA = createTestStore(dataDirA, { fs: uploadA.fs }).store
+  const storeB = createTestStore(dataDirB, { fs: uploadB.fs }).store
+  const pendingA = storeA.putWidget(makeWidget("new-widget"))
+  await uploadA.reachedRename
+  const pendingB = storeB.putWidget(makeWidget("new-widget"))
+  await Promise.resolve()
+  const eventsB = [...uploadB.events]
+  uploadA.release()
+  const uploads = await Promise.all([pendingA, pendingB])
+  assert.deepEqual(eventsB, [])
+  assert.deepEqual(
+    uploads.map((entry) => entry.version).sort((a, b) => a - b),
+    [1, 2]
+  )
+  assert.equal((await storeA.listWidgets()).length, 2)
 })
 
 test("case-sensitive widget and slot ids stay isolated across restarts", async (t) => {

@@ -63,16 +63,60 @@ function isParamRenderError(error) {
   return error instanceof Error && /^Invalid (?:params|SVG):/.test(error.message)
 }
 
-function withDataDirQueue(rootDir, operation) {
-  const previous = dataDirQueues.get(rootDir) || Promise.resolve()
+async function resolveDirectoryIdentity(fsImpl, rootDir) {
+  try {
+    await fsImpl.mkdir(rootDir, { recursive: true })
+  } catch (error) {
+    throw new StoreError(
+      500,
+      "STORE_ERROR",
+      `Failed to prepare data directory: ${error instanceof Error ? error.message : String(error)}`,
+      { cause: error }
+    )
+  }
+  let stats
+  try {
+    stats = await fsImpl.stat(rootDir, { bigint: true })
+  } catch (error) {
+    throw new StoreError(
+      500,
+      "STORE_ERROR",
+      `Failed to inspect data directory: ${error instanceof Error ? error.message : String(error)}`,
+      { cause: error }
+    )
+  }
+  const hasDev = stats && (typeof stats.dev === "bigint" || typeof stats.dev === "number")
+  const hasIno =
+    stats &&
+    ((typeof stats.ino === "bigint" && stats.ino !== 0n) ||
+      (typeof stats.ino === "number" && stats.ino !== 0))
+  if (hasDev && hasIno) {
+    return `inode:${stats.dev}:${stats.ino}`
+  }
+  try {
+    const realPath = await fsImpl.realpath(rootDir)
+    return `realpath:${realPath}`
+  } catch (error) {
+    throw new StoreError(
+      500,
+      "STORE_ERROR",
+      `Failed to resolve data directory: ${error instanceof Error ? error.message : String(error)}`,
+      { cause: error }
+    )
+  }
+}
+
+async function withDataDirQueue(fsImpl, rootDir, operation) {
+  const identity = await resolveDirectoryIdentity(fsImpl, rootDir)
+  const previous = dataDirQueues.get(identity) || Promise.resolve()
   const result = previous.then(operation, operation)
   const settled = result.then(
     () => undefined,
     () => undefined
   )
-  dataDirQueues.set(rootDir, settled)
+  dataDirQueues.set(identity, settled)
   settled.then(() => {
-    if (dataDirQueues.get(rootDir) === settled) dataDirQueues.delete(rootDir)
+    if (dataDirQueues.get(identity) === settled) dataDirQueues.delete(identity)
   })
   return result
 }
@@ -226,9 +270,13 @@ export function createStore({ dataDir, validateWidget, renderWidget, fs: fsImpl 
     typeof fsImpl.writeFile !== "function" ||
     typeof fsImpl.rename !== "function" ||
     typeof fsImpl.mkdir !== "function" ||
-    typeof fsImpl.rm !== "function"
+    typeof fsImpl.rm !== "function" ||
+    typeof fsImpl.stat !== "function" ||
+    typeof fsImpl.realpath !== "function"
   ) {
-    throw new TypeError("fs must provide readFile, readdir, writeFile, rename, mkdir, and rm")
+    throw new TypeError(
+      "fs must provide readFile, readdir, writeFile, rename, mkdir, rm, stat, and realpath"
+    )
   }
 
   const rootDir = path.resolve(dataDir)
@@ -383,7 +431,7 @@ export function createStore({ dataDir, validateWidget, renderWidget, fs: fsImpl 
   }
 
   async function putWidget(widget) {
-    return withDataDirQueue(rootDir, async () => {
+    return withDataDirQueue(fsImpl, rootDir, async () => {
       const validated = validateWidgetInput(widget, validateWidget)
       const versions = await listWidgetVersionNumbers(validated.id)
       const nextVersion = versions.length === 0 ? 1 : versions[versions.length - 1] + 1
@@ -418,7 +466,7 @@ export function createStore({ dataDir, validateWidget, renderWidget, fs: fsImpl 
   }
 
   async function putSlot(slotId, input) {
-    return withDataDirQueue(rootDir, async () => {
+    return withDataDirQueue(fsImpl, rootDir, async () => {
       validateSlotId(slotId)
       const parsed = parseSlotInput(input)
       const storedWidget = await readWidgetVersion(parsed.widgetId, parsed.version)
