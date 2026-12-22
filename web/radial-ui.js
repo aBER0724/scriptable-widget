@@ -15,6 +15,8 @@ import {
 const MIN_RADIAL_SCALE = 0.3
 const MAX_RADIAL_SCALE = 2.5
 const RADIAL_DRAG_THRESHOLD = 4
+const RADIAL_KEY_PAN_FACTOR = 0.5
+const MAX_VISITED_ITEMS = 512
 const RADIAL_DIRECTIONS = {
   ArrowLeft: [-1, 0],
   ArrowRight: [1, 0],
@@ -47,6 +49,8 @@ export function createRadialLibraryView({
     images: new Map(),
     pending: new Set(),
     errors: new Set(),
+    visitedItems: new Map(),
+    lastLoading: false,
     session: 0,
     viewportState: { scale: 1, offsetX: 0, offsetY: 0 },
     viewportReady: false,
@@ -188,6 +192,14 @@ export function createRadialLibraryView({
     const rect = getRadialViewportRect(viewportSize(), state.viewportState)
     const layout = layoutVisibleRadialItems(state.items, rect, RADIAL_DISPLAY_OPTIONS)
     state.layout = layout
+    for (const item of layout) state.visitedItems.set(item.id, item)
+    if (state.visitedItems.size > MAX_VISITED_ITEMS) {
+      const visible = new Set(layout.map((item) => item.id))
+      for (const id of state.visitedItems.keys()) {
+        if (!visible.has(id)) state.visitedItems.delete(id)
+        if (state.visitedItems.size <= MAX_VISITED_ITEMS) break
+      }
+    }
     const nextNodes = new Map()
     for (const item of layout) {
       const entry = state.entries.get(item.sourceId)
@@ -255,6 +267,8 @@ export function createRadialLibraryView({
     state.images.clear()
     state.pending.clear()
     state.errors.clear()
+    state.visitedItems.clear()
+    state.lastLoading = false
     clearCards()
     world.replaceChildren()
     world.style.transform = ""
@@ -269,6 +283,8 @@ export function createRadialLibraryView({
     const connected = value.connection === "connected"
     if (!connected && state.lastConnected) reset()
     state.lastConnected = connected
+    if (connected && value.loading && !state.lastLoading) state.errors.clear()
+    state.lastLoading = Boolean(connected && value.loading)
     const radialActive = connected && state.view === "radial"
     toggle.disabled = !connected
     toggle.setAttribute("aria-pressed", radialActive ? "true" : "false")
@@ -295,6 +311,7 @@ export function createRadialLibraryView({
     if (state.view === "list") {
       state.view = "radial"
       state.viewportReady = false
+      state.errors.clear()
       render(value)
       const center = state.layout.find((item) => item.ring === 0)
       const node = center ? state.nodes.get(center.id) : null
@@ -353,10 +370,17 @@ export function createRadialLibraryView({
     applyViewport()
   }
 
-  function focusAdjacent([dx, dy]) {
-    const currentId = document.activeElement?.dataset?.layoutId
-    const currentItem = state.layout.find((item) => item.id === currentId)
-    if (!currentItem) return
+  function panViewport([dx, dy]) {
+    const size = viewportSize()
+    state.viewportState = {
+      ...state.viewportState,
+      offsetX: state.viewportState.offsetX - dx * size.width * RADIAL_KEY_PAN_FACTOR,
+      offsetY: state.viewportState.offsetY - dy * size.height * RADIAL_KEY_PAN_FACTOR
+    }
+    applyViewport()
+  }
+
+  function pickAdjacent(currentItem, [dx, dy]) {
     let best = null
     let bestScore = Infinity
     for (const item of state.layout) {
@@ -372,8 +396,21 @@ export function createRadialLibraryView({
         bestScore = score
       }
     }
-    if (!best) return
-    const node = state.nodes.get(best.id)
+    return best
+  }
+
+  function focusAdjacent(direction) {
+    const currentId = document.activeElement?.dataset?.layoutId
+    const currentItem =
+      state.layout.find((item) => item.id === currentId) ?? state.visitedItems.get(currentId)
+    if (!currentItem) return
+    let target = pickAdjacent(currentItem, direction)
+    for (let attempt = 0; attempt < 3 && !target; attempt += 1) {
+      panViewport(direction)
+      target = pickAdjacent(currentItem, direction)
+    }
+    if (!target) return
+    const node = state.nodes.get(target.id)
     if (node) node.focus()
   }
 
@@ -381,13 +418,16 @@ export function createRadialLibraryView({
     const card = event.currentTarget
     if (event.key === "Enter" || event.key === " ") {
       event.preventDefault()
+      event.stopPropagation()
       activate(card.dataset.sourceId)
       return
     }
     const direction = RADIAL_DIRECTIONS[event.key]
     if (!direction) return
     event.preventDefault()
-    focusAdjacent(direction)
+    event.stopPropagation()
+    if (event.shiftKey) panViewport(direction)
+    else focusAdjacent(direction)
   }
 
   function handlePointerDown(event) {
@@ -517,6 +557,12 @@ export function createRadialLibraryView({
 
   function handleViewportKeydown(event) {
     if (state.view !== "radial" || !state.viewportReady) return
+    const panDirection = event.shiftKey ? RADIAL_DIRECTIONS[event.key] : null
+    if (panDirection) {
+      event.preventDefault()
+      panViewport(panDirection)
+      return
+    }
     if (event.key === "0") {
       event.preventDefault()
       resetViewport(getState())

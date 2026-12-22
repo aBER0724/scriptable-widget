@@ -10,323 +10,19 @@ import {
 } from "../web/radial-layout.js"
 import {
   RADIAL_DISPLAY_OPTIONS,
-  getInitialRadialScale,
   getRadialViewportRect,
   layoutVisibleRadialItems
 } from "../web/radial-view.js"
 import { COPY, createStudio } from "../web/model.js"
+import { IMAGE, TEXT, deferred, flush, makeApi, makeSlot, makeWidget } from "./helpers/web-host.mjs"
 import {
-  IMAGE,
-  TEXT,
-  deferred,
-  flush,
-  jsonResponse,
-  makeApi,
-  makeSlot,
-  makeWidget
-} from "./helpers/web-host.mjs"
-
-class FakeClassList {
-  constructor(element) {
-    this.element = element
-  }
-  names() {
-    return this.element.className.split(/\s+/).filter(Boolean)
-  }
-  write(names) {
-    this.element.className = [...new Set(names)].join(" ")
-  }
-  add(...tokens) {
-    const names = this.names()
-    for (const token of tokens) if (!names.includes(token)) names.push(token)
-    this.write(names)
-  }
-  remove(...tokens) {
-    this.write(this.names().filter((name) => !tokens.includes(name)))
-  }
-  contains(token) {
-    return this.names().includes(token)
-  }
-  toggle(token, force) {
-    const on = force === undefined ? !this.contains(token) : Boolean(force)
-    if (on) this.add(token)
-    else this.remove(token)
-    return on
-  }
-}
-
-class FakeElement {
-  constructor(tagName, doc) {
-    this.tagName = tagName.toUpperCase()
-    this.doc = doc
-    this.children = []
-    this.parentNode = null
-    this.listeners = new Map()
-    this.attributes = new Map()
-    this.dataset = {}
-    this.style = {
-      setProperty: (name, value) => {
-        this.style[name] = value
-      }
-    }
-    this.classList = new FakeClassList(this)
-    this.hidden = false
-    this.disabled = false
-    this.checked = false
-    this.value = ""
-    this.textContent = ""
-    this.className = ""
-    this.clientWidth = 0
-    this.clientHeight = 0
-    this._rect = { left: 0, top: 0, width: 0, height: 0 }
-  }
-  append(...nodes) {
-    const add = (node) => {
-      if (!node) return
-      if (node.isFragment) {
-        for (const child of [...node.children]) add(child)
-        node.children = []
-        return
-      }
-      node.parentNode = this
-      this.children.push(node)
-    }
-    for (const node of nodes) add(node)
-  }
-  replaceChildren(...nodes) {
-    for (const child of this.children) child.parentNode = null
-    this.children = []
-    this.textContent = ""
-    this.append(...nodes)
-  }
-  addEventListener(type, listener) {
-    if (!this.listeners.has(type)) this.listeners.set(type, [])
-    this.listeners.get(type).push(listener)
-  }
-  removeEventListener(type, listener) {
-    const list = this.listeners.get(type) ?? []
-    this.listeners.set(
-      type,
-      list.filter((item) => item !== listener)
-    )
-  }
-  setAttribute(name, value) {
-    const text = String(value)
-    this.attributes.set(name, text)
-    if (name === "id") this.id = text
-    if (name === "class") this.className = text
-    if (name === "hidden") this.hidden = true
-  }
-  getAttribute(name) {
-    return this.attributes.has(name) ? this.attributes.get(name) : null
-  }
-  removeAttribute(name) {
-    this.attributes.delete(name)
-    if (name === "hidden") this.hidden = false
-    if (name === "src") delete this.src
-  }
-  focus() {
-    this.doc.activeElement = this
-    this.emit("focus")
-  }
-  getBoundingClientRect() {
-    const { left, top, width, height } = this._rect
-    return { left, top, width, height, right: left + width, bottom: top + height }
-  }
-  setPointerCapture() {}
-  releasePointerCapture() {}
-  remove() {
-    if (!this.parentNode) return
-    this.parentNode.children = this.parentNode.children.filter((child) => child !== this)
-    this.parentNode = null
-  }
-  querySelectorAll(selector) {
-    const matches = []
-    const visit = (node) => {
-      for (const child of node.children) {
-        if (selector.startsWith(".") && child.classList.contains(selector.slice(1))) {
-          matches.push(child)
-        }
-        visit(child)
-      }
-    }
-    visit(this)
-    return matches
-  }
-  emit(type, init = {}) {
-    const event = {
-      type,
-      target: this,
-      currentTarget: this,
-      defaultPrevented: false,
-      propagationStopped: false,
-      preventDefault() {
-        this.defaultPrevented = true
-      },
-      stopPropagation() {
-        this.propagationStopped = true
-      },
-      ...init
-    }
-    let node = this
-    while (node && !event.propagationStopped) {
-      event.currentTarget = node
-      for (const listener of [...(node.listeners.get(type) ?? [])]) listener(event)
-      if (type === "focus" || type === "blur") break
-      node = node.parentNode
-    }
-    return event
-  }
-}
-
-class FakeDocument {
-  constructor(html) {
-    this.activeElement = null
-    this.byId = new Map()
-    this.root = new FakeElement("body", this)
-    for (const match of html.matchAll(/<([a-zA-Z0-9-]+)([^>]*\bid="([^"]+)"[^>]*)>/g)) {
-      const element = this.createElement(match[1])
-      element.id = match[3]
-      const afterTag = match.index + match[0].length
-      const nextTag = html.indexOf("<", afterTag)
-      const initialText = html.slice(afterTag, nextTag === -1 ? undefined : nextTag).trim()
-      if (initialText) element.textContent = initialText
-      this.byId.set(match[3], element)
-      this.root.append(element)
-    }
-    for (const family of ["small", "medium", "large"]) {
-      const button = this.createElement("button")
-      button.className = "segment"
-      button.dataset.family = family
-      this.root.append(button)
-    }
-  }
-  createElement(tagName) {
-    return new FakeElement(tagName, this)
-  }
-  createDocumentFragment() {
-    const fragment = new FakeElement("#fragment", this)
-    fragment.isFragment = true
-    return fragment
-  }
-  getElementById(id) {
-    return this.byId.get(id) ?? null
-  }
-  querySelectorAll(selector) {
-    return this.root.querySelectorAll(selector)
-  }
-}
-
-const allText = (node) =>
-  [node.textContent, ...node.children.map((child) => allText(child))].join(" ").trim()
-
-const parseWorldTransform = (world) => {
-  const match = /translate\((-?[\d.e+-]+)px, (-?[\d.e+-]+)px\) scale\((-?[\d.e+-]+)\)/.exec(
-    world.style.transform
-  )
-  assert.ok(match, `unexpected world transform: ${world.style.transform}`)
-  return { offsetX: Number(match[1]), offsetY: Number(match[2]), scale: Number(match[3]) }
-}
-
-const expectedWidgets = (entries) =>
-  [...entries].sort((a, b) => {
-    if (a.widget.id !== b.widget.id) return a.widget.id < b.widget.id ? -1 : 1
-    return b.version - a.version
-  })
-
-const expectedLayout = (entries, viewport = { width: 320, height: 340 }) => {
-  const sorted = expectedWidgets(entries)
-  const transform = getViewportTransform({
-    scale: getInitialRadialScale(viewport, RADIAL_DISPLAY_OPTIONS),
-    offsetX: viewport.width / 2,
-    offsetY: viewport.height / 2
-  })
-  const rect = getRadialViewportRect(viewport, transform)
-  return layoutVisibleRadialItems(
-    sorted.map((entry) => ({ id: `${entry.widget.id}@${entry.version}` })),
-    rect,
-    RADIAL_DISPLAY_OPTIONS
-  )
-}
-
-let caseCounter = 0
-
-async function bootApp({
-  widgets,
-  slots = [],
-  imageFor = () => IMAGE,
-  viewport = { left: 12, top: 18, width: 320, height: 340 }
-}) {
-  const document = new FakeDocument(TEXT.html)
-  const viewportElement = document.getElementById("radial-viewport")
-  if (viewportElement) {
-    viewportElement.clientWidth = viewport.width
-    viewportElement.clientHeight = viewport.height
-    viewportElement._rect = { ...viewport }
-  }
-  let currentWidgets = widgets
-  let currentSlots = slots
-  let nextVersion = 20
-  const requests = []
-  const fetchImpl = async (url, init = {}) => {
-    const method = init.method ?? "GET"
-    const body = typeof init.body === "string" ? JSON.parse(init.body) : undefined
-    requests.push({ url, method, body, headers: init.headers ?? {} })
-    if (url === "/api/v1/widgets" && method === "GET") {
-      return jsonResponse(200, { widgets: currentWidgets })
-    }
-    if (url === "/api/v1/slots" && method === "GET") {
-      return jsonResponse(200, { slots: currentSlots })
-    }
-    if (url === "/api/v1/preview" && method === "POST") {
-      return jsonResponse(200, { image: imageFor(body.widget, body.family, body.params) })
-    }
-    if (url === "/api/v1/widgets" && method === "POST") {
-      return jsonResponse(200, { widget: body.widget, version: nextVersion++ })
-    }
-    if (url.startsWith("/api/v1/slots/") && method === "PUT") {
-      const id = decodeURIComponent(url.slice("/api/v1/slots/".length))
-      const stored = {
-        id,
-        widgetId: body.widgetId,
-        version: body.version,
-        family: body.family,
-        params: body.params,
-        revision: body.expectedRevision + 1
-      }
-      currentSlots = currentSlots.map((slot) => (slot.id === id ? stored : slot))
-      return jsonResponse(200, stored)
-    }
-    throw new Error(`Unexpected request ${method} ${url}`)
-  }
-  globalThis.document = document
-  globalThis.fetch = fetchImpl
-  await import(`../web/app.js?radial-view-case=${++caseCounter}`)
-  return {
-    document,
-    byId: (id) => document.getElementById(id),
-    requests,
-    setWidgets(entries) {
-      currentWidgets = entries
-    },
-    setSlots(nextSlots) {
-      currentSlots = nextSlots
-    }
-  }
-}
-
-async function connectApp(app, token = "admin-token") {
-  app.byId("token-input").value = token
-  app.byId("token-input").emit("input")
-  app.byId("auth-form").emit("submit")
-  await flush()
-}
-
-const toggleView = (app) => {
-  const button = app.byId("library-view-toggle")
-  assert.ok(button, "library view toggle must exist")
-  button.emit("click")
-}
+  allText,
+  bootApp,
+  connectApp,
+  expectedLayout,
+  parseWorldTransform,
+  toggleView
+} from "./helpers/radial-view-dom.mjs"
 
 test("radial view renders current widgets, selects through layout hits and returns to the list", async () => {
   const beta = makeWidget("beta", { name: "Beta 卡片", defaults: { title: "B" } })
@@ -934,4 +630,160 @@ test("radial cards show shared service PNG previews and recycle visible rings du
   assert.ok(selectedClones.length > 1)
   assert.ok(selectedClones.every((card) => card.getAttribute("aria-pressed") === "true"))
   assert.equal(previewRequests().length, expectedPreviewCalls + 1)
+})
+
+test("failed radial previews recover when the user refreshes", async () => {
+  const entries = [
+    { widget: makeWidget("alpha", { name: "Alpha" }), version: 1 },
+    { widget: makeWidget("beta", { name: "Beta" }), version: 1 }
+  ]
+  let betaDown = true
+  const app = await bootApp({
+    widgets: entries,
+    imageFor: (widget) => {
+      if (widget.id === "beta" && betaDown) throw new Error("preview offline")
+      return widget.id === "beta" ? "iVBORw0KGgoBBB=" : IMAGE
+    }
+  })
+  await connectApp(app)
+  toggleView(app)
+  await flush()
+  await flush()
+  await flush()
+
+  const world = app.byId("radial-world")
+  const imageOf = (card) =>
+    card.children.find((child) => child.classList.contains("radial-card-image"))
+  const previewRequests = () => app.requests.filter((request) => request.url === "/api/v1/preview")
+  const betaCards = () => [...world.children].filter((card) => card.dataset.sourceId === "beta@1")
+  assert.ok(betaCards().length > 0)
+  assert.ok(betaCards().every((card) => imageOf(card).hidden))
+  assert.equal(previewRequests().length, 3)
+  assert.equal(app.requests.at(-1).body.widget.id, "beta")
+
+  betaDown = false
+  app.byId("refresh-button").emit("click")
+  await flush()
+  await flush()
+  await flush()
+
+  assert.equal(previewRequests().length, 4)
+  assert.equal(app.requests.at(-1).body.widget.id, "beta")
+  assert.ok(betaCards().every((card) => !imageOf(card).hidden))
+  assert.ok(
+    betaCards().every((card) => imageOf(card).src === "data:image/png;base64,iVBORw0KGgoBBB=")
+  )
+  assert.ok(
+    [...world.children]
+      .filter((card) => card.dataset.sourceId === "alpha@1")
+      .every((card) => !imageOf(card).hidden)
+  )
+})
+
+test("re-entering the canvas retries previews that failed earlier", async () => {
+  const entries = [
+    { widget: makeWidget("alpha", { name: "Alpha" }), version: 1 },
+    { widget: makeWidget("beta", { name: "Beta" }), version: 1 }
+  ]
+  let betaDown = true
+  const app = await bootApp({
+    widgets: entries,
+    imageFor: (widget) => {
+      if (widget.id === "beta" && betaDown) throw new Error("preview offline")
+      return widget.id === "beta" ? "iVBORw0KGgoBBB=" : IMAGE
+    }
+  })
+  await connectApp(app)
+  toggleView(app)
+  await flush()
+  await flush()
+  await flush()
+
+  const world = app.byId("radial-world")
+  const imageOf = (card) =>
+    card.children.find((child) => child.classList.contains("radial-card-image"))
+  const previewRequests = () => app.requests.filter((request) => request.url === "/api/v1/preview")
+  const betaCards = () => [...world.children].filter((card) => card.dataset.sourceId === "beta@1")
+  assert.ok(betaCards().length > 0)
+  assert.ok(betaCards().every((card) => imageOf(card).hidden))
+  assert.equal(previewRequests().length, 3)
+
+  toggleView(app)
+  assert.equal(app.byId("radial-stage").hidden, true)
+  betaDown = false
+  toggleView(app)
+  await flush()
+  await flush()
+
+  assert.equal(app.byId("radial-stage").hidden, false)
+  assert.equal(previewRequests().length, 4)
+  assert.ok(betaCards().every((card) => !imageOf(card).hidden))
+  assert.ok(
+    betaCards().every((card) => imageOf(card).src === "data:image/png;base64,iVBORw0KGgoBBB=")
+  )
+})
+
+test("arrow keys traverse beyond the visible edge and Shift+arrows pan the canvas", async () => {
+  const widgets = [
+    { widget: makeWidget("alpha", { name: "Alpha" }), version: 1 },
+    { widget: makeWidget("beta", { name: "Beta" }), version: 1 }
+  ]
+  const app = await bootApp({ widgets })
+  await connectApp(app)
+  toggleView(app)
+  await flush()
+
+  const viewport = app.byId("radial-viewport")
+  const world = app.byId("radial-world")
+  const ringOf = (layoutId) => Number.parseInt(/^r(\d+):/.exec(layoutId)[1], 10)
+  let focused = app.document.activeElement
+  assert.equal(focused.dataset.layoutId, "r0:i0:alpha@1")
+  const initialIds = new Set([...world.children].map((card) => card.dataset.layoutId))
+  const initialCount = initialIds.size
+
+  for (let step = 0; step < 6; step += 1) {
+    focused.emit("keydown", { key: "ArrowRight" })
+    focused = app.document.activeElement
+    assert.equal(focused.tagName, "BUTTON")
+    assert.ok(focused.classList.contains("radial-card"))
+  }
+  await flush()
+  assert.ok(!initialIds.has(focused.dataset.layoutId))
+  assert.ok(ringOf(focused.dataset.layoutId) > 1)
+
+  const before = parseWorldTransform(world)
+  focused.emit("keydown", { key: "ArrowRight", shiftKey: true })
+  await flush()
+  const after = parseWorldTransform(world)
+  assert.ok(after.offsetX < before.offsetX)
+  assert.equal(after.scale, before.scale)
+  assert.equal(app.document.activeElement, focused)
+
+  const viewportBefore = parseWorldTransform(world)
+  viewport.emit("keydown", { key: "ArrowLeft", shiftKey: true })
+  await flush()
+  const viewportAfter = parseWorldTransform(world)
+  assert.ok(viewportAfter.offsetX > viewportBefore.offsetX)
+  assert.equal(app.document.activeElement, focused)
+
+  for (let step = 0; step < 8; step += 1) {
+    viewport.emit("keydown", { key: "+" })
+  }
+  await flush()
+  const zoomedCount = world.children.length
+  assert.ok(zoomedCount >= 1)
+  assert.ok(zoomedCount < initialCount)
+
+  focused.emit("keydown", { key: "ArrowRight" })
+  await flush()
+  const expanded = app.document.activeElement
+  assert.notEqual(expanded, focused)
+  assert.ok(expanded.classList.contains("radial-card"))
+  assert.ok(ringOf(expanded.dataset.layoutId) >= 1)
+
+  expanded.emit("keydown", { key: "Enter" })
+  await flush()
+  const selectedId = expanded.dataset.sourceId.split("@")[0]
+  assert.equal(app.requests.at(-1).body.widget.id, selectedId)
+  assert.equal(expanded.getAttribute("aria-pressed"), "true")
 })
