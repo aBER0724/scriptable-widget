@@ -70,6 +70,14 @@ function collectImages(widget) {
   return images;
 }
 
+function renderedImageBuffer(widget) {
+  if (widget && widget.backgroundImage && widget.backgroundImage.buffer) {
+    return widget.backgroundImage.buffer;
+  }
+  const images = collectImages(widget);
+  return images.length > 0 ? images[0].image.buffer : null;
+}
+
 function collectRefreshButtons(widget) {
   const titles = [];
   const visit = (node) => {
@@ -128,6 +136,7 @@ function createScriptableHost(options = {}) {
     disableInteractive: Boolean(options.disableInteractive),
     disableSetAction: Boolean(options.disableSetAction),
     disableRefreshButton: Boolean(options.disableRefreshButton),
+    failWrites: options.failWrites || null,
     queueAlert(response) {
       alertResponses.push(response);
     },
@@ -218,6 +227,9 @@ function createScriptableHost(options = {}) {
     }
     writeString(filePath, content) {
       const target = normalizePath(filePath);
+      if (typeof host.failWrites === "function" && host.failWrites(target)) {
+        throw new Error(`Simulated write failure: ${target}`);
+      }
       const parent = target.slice(0, target.lastIndexOf("/")) || "/";
       if (!directories.has(parent)) throw new Error(`Directory not found: ${parent}`);
       files.set(target, String(content));
@@ -579,6 +591,7 @@ export {
   latestCacheEntry,
   collectTexts,
   collectImages,
+  renderedImageBuffer,
   collectRefreshButtons,
   findWidgetAction,
   makePngBase64,

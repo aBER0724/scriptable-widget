@@ -10,6 +10,7 @@ import {
   latestCacheEntry,
   collectTexts,
   collectImages,
+  renderedImageBuffer,
   collectRefreshButtons,
   findWidgetAction,
   makePngForFamily,
@@ -449,6 +450,84 @@ if (isDirectRun) {
     const offline = await host.run({ runsInWidget: true, widgetFamily: "medium", widgetParameter: "slot-a" });
     assert.deepEqual(offline.widget.backgroundImage.buffer, Buffer.from(png, "base64"));
     assert.ok(collectTexts(offline.widget).includes(COPY.showingCached));
+  });
+
+  test("cache write failure renders the current snapshot with visible failure status", async () => {
+    const host = configuredHost();
+    const png2 = makePngForFamily("medium", "#120000");
+    const png3 = makePngForFamily("medium", "#130000");
+    host.requestHandler = async () => snapshotResponse(makeSnapshot({
+      slotId: "slot-a",
+      revision: 2,
+      family: "medium",
+      image: png2
+    }));
+    let result = await host.run({ runsInWidget: true, widgetFamily: "medium", widgetParameter: "slot-a" });
+    assert.deepEqual(renderedImageBuffer(result.widget), Buffer.from(png2, "base64"));
+
+    host.failWrites = () => true;
+    host.requestHandler = async () => snapshotResponse(makeSnapshot({
+      slotId: "slot-a",
+      revision: 3,
+      family: "medium",
+      image: png3
+    }));
+    result = await host.run({ runsInWidget: true, widgetFamily: "medium", widgetParameter: "slot-a" });
+    assert.deepEqual(renderedImageBuffer(result.widget), Buffer.from(png3, "base64"));
+    assert.ok(collectTexts(result.widget).includes(COPY.syncFailed));
+    assert.ok(result.logs.some((entry) => entry.level === "error"));
+    assert.equal(latestCacheEntry(host).parsed.revision, 2);
+  });
+
+  test("cache write failure keeps a concurrent higher valid revision on screen", async () => {
+    const host = configuredHost();
+    const png2 = makePngForFamily("medium", "#210000");
+    const png3 = makePngForFamily("medium", "#310000");
+    const png4 = makePngForFamily("medium", "#410000");
+    host.requestHandler = async () => snapshotResponse(makeSnapshot({
+      slotId: "slot-a",
+      revision: 2,
+      family: "medium",
+      image: png2
+    }));
+    await host.run({ runsInWidget: true, widgetFamily: "medium", widgetParameter: "slot-a" });
+
+    let call = 0;
+    let resolveRev3;
+    let notifyRev3Requested;
+    const pendingRev3 = new Promise((resolve) => { resolveRev3 = resolve; });
+    const rev3Requested = new Promise((resolve) => { notifyRev3Requested = resolve; });
+    host.requestHandler = () => {
+      call += 1;
+      if (call === 1) {
+        notifyRev3Requested();
+        return pendingRev3;
+      }
+      return Promise.resolve(snapshotResponse(makeSnapshot({
+        slotId: "slot-a",
+        revision: 4,
+        family: "medium",
+        image: png4
+      })));
+    };
+    host.failWrites = (filePath) => filePath.includes("-3.json");
+
+    const rev3Run = host.run({ runsInWidget: true, widgetFamily: "medium", widgetParameter: "slot-a" });
+    await rev3Requested;
+    const rev4Result = await host.run({ runsInWidget: true, widgetFamily: "medium", widgetParameter: "slot-a" });
+    assert.deepEqual(renderedImageBuffer(rev4Result.widget), Buffer.from(png4, "base64"));
+    assert.equal(latestCacheEntry(host).parsed.revision, 4);
+
+    resolveRev3(snapshotResponse(makeSnapshot({
+      slotId: "slot-a",
+      revision: 3,
+      family: "medium",
+      image: png3
+    })));
+    const rev3Result = await rev3Run;
+    assert.deepEqual(renderedImageBuffer(rev3Result.widget), Buffer.from(png4, "base64"));
+    assert.ok(collectTexts(rev3Result.widget).includes(COPY.syncFailed));
+    assert.equal(latestCacheEntry(host).parsed.revision, 4);
   });
 
   test("cache is isolated by server, identity, slot, and family", async () => {

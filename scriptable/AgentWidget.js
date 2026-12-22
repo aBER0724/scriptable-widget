@@ -581,11 +581,23 @@ async function main() {
 
   const widget = createWidgetBase();
   if (snapshot) {
-    if (fm && location) writeCache(fm, location, context, snapshot);
+    let cacheWriteFailed = false;
+    if (fm && location) {
+      if (!writeCache(fm, location, context, snapshot)) cacheWriteFailed = true;
+    } else {
+      cacheWriteFailed = true;
+    }
     const latest = fm && location ? readCache(fm, location, context) : null;
-    const renderSnapshot = latest || snapshot;
-    const stack = renderArtwork(widget, renderSnapshot.imageObject, family);
-    attachArtworkRefresh(stack, widget, slot, family);
+    const renderSnapshot = latest && latest.revision > snapshot.revision ? latest : snapshot;
+    if (cacheWriteFailed) {
+      renderErrorState(widget, { title: COPY.syncFailed, detail: null }, renderSnapshot, slot, family, {
+        canRefresh: true,
+        openConfigUrl: false
+      });
+    } else {
+      const stack = renderArtwork(widget, renderSnapshot.imageObject, family);
+      attachArtworkRefresh(stack, widget, slot, family);
+    }
   } else {
     renderErrorState(widget, errorInfo, cached, slot, family, {
       canRefresh: true,
