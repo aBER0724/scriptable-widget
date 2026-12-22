@@ -20,6 +20,6 @@
 - [~] T5a 作品库及槽位。依赖 T2。`server/store.mjs`、`test/store.test.mjs`。持久化与原子更新、历史版本、参数和尺寸约束、快照。验收 `node --test test/store.test.mjs` 含重启、版本、并发、失败与隔离。
 - [~] T5b 模型接口。依赖 T2。`server/generate.mjs`、`test/generate.test.mjs`。可配置 OpenAI 兼容生成（超时、受限、重新校验），只返回草稿。验收 `node --test test/generate.test.mjs` 本地模型替身，覆盖未配置、失败和无效作品。
 - [~] T5c 云端服务。依赖 T4、T5a、T5b、T6。`server/index.mjs`、`server/http.mjs`、`package.json`、`test/server.test.mjs`。静态页、全部 API、分权、npm start（node server/index.mjs）。验收 `node --test test/server.test.mjs` 真实本地 HTTP 测全部端点、错误和权限矩阵。
-- [>] T6 完整门禁和 CI（dev-1，第三次返工已提交复审）。依赖 T1。`scripts/`、`package*.json`、lint 配置、`.github/workflows/`。跨三系统 `npm ci && npm run verify`，加适用的 lint/格式、未使用代码、手写源码行数检查；不修改其他任务文件，不检查第三方代码。无编译和类型构建的纯 JS 不引入空步骤。T5、T7 的真实运行用例随 test 自动纳入。
+- [x] T6 完整门禁和 CI（dev-1，29f17ab，复审 PASS，待主线合入验证）。依赖 T1。`scripts/`、`package*.json`、lint 配置、`.github/workflows/`。跨三系统 `npm ci && npm run verify`，加适用的 lint/格式、未使用代码、手写源码行数检查；不修改其他任务文件，不检查第三方代码。无编译和类型构建的纯 JS 不引入空步骤。T5、T7 的真实运行用例随 test 自动纳入。
 - [~] T8 回归检查。依赖 T2、T3。`test/invariants.test.mjs`：针对两轮审查重复发现的边界问题，复用现有渲染器和模拟宿主，组合不同 XML 表示及替换后字节边界、三次同步的不同返回顺序和离线读取，验证相同内容渲染一致、画面与缓存不倒退。不重复已有单例。`node --test test/invariants.test.mjs` 通过并由 verify 自动运行。
 - [~] T7 串联与交付。依赖 T3、T5c。`README.md`、`docs/`、`test/integration.test.mjs`、`scripts/browser-smoke.mjs`、`package*.json`、部署示例。提供本地启动、云端持久卷与 HTTPS、外部调用、手机安装及真机验收清单。`node --test test/integration.test.mjs` 真实启动本地临时服务，在模拟宿主中执行实际 Scriptable 脚本，验证正常重绘与点按后重绘都能取到切换后的 PNG、离线可读上次结果，再清理。`node scripts/browser-smoke.mjs` 浏览器实测桌面/窄屏，无横向溢出，上传、生成（本地替身）和试画前后对比库与槽位保证草稿不写入，再保存切换并比对预览与快照，提供复跑说明与证据。报告未实测范围。
