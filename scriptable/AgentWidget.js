@@ -19,6 +19,7 @@ const COPY = {
 const KEYCHAIN_SERVER = "agent-widget.server"
 const KEYCHAIN_TOKEN = "agent-widget.token"
 const CACHE_DIRECTORY = "AgentWidgetCache"
+const PENDING_CACHE_DIRECTORY = "AgentWidgetPending"
 const MAX_CACHE_REVISIONS = 3
 const REFRESH_INTERVAL_MS = 15 * 60 * 1000
 const SLOT_PATTERN = /^[a-zA-Z0-9_-]{1,64}$/
@@ -207,11 +208,17 @@ async function fetchSnapshot(server, token, slot, family, cachedRevision) {
 }
 
 function getCacheLocation(fm, context) {
-  const directory = fm.joinPath(fm.documentsDirectory(), CACHE_DIRECTORY)
+  const documents = fm.documentsDirectory()
   const key = hashString(
     [context.service, context.identity, context.slotId, context.family].join("\n")
   )
-  return { directory, key, prefix: `${key}-`, suffix: ".json" }
+  return {
+    directory: fm.joinPath(documents, CACHE_DIRECTORY),
+    pendingDirectory: fm.joinPath(documents, PENDING_CACHE_DIRECTORY),
+    key,
+    prefix: `${key}-`,
+    suffix: ".json"
+  }
 }
 
 function ensureCacheDirectory(fm, directory) {
@@ -345,6 +352,61 @@ function writeCache(fm, location, context, snapshot) {
     console.error("Agent Widget: cache write failed", error)
     return false
   }
+}
+
+function pendingCachePath(fm, location) {
+  return fm.joinPath(location.pendingDirectory, `${location.key}${location.suffix}`)
+}
+
+function readPendingCache(fm, location, context) {
+  try {
+    const path = pendingCachePath(fm, location)
+    if (!fm.fileExists(path)) return null
+    return readCacheEntry(fm, path, context)
+  } catch (error) {
+    console.error("Agent Widget: pending cache read failed", error)
+    return null
+  }
+}
+
+function removePendingCache(fm, location) {
+  try {
+    const path = pendingCachePath(fm, location)
+    if (fm.fileExists(path)) fm.remove(path)
+    return true
+  } catch (error) {
+    console.error("Agent Widget: pending cache remove failed", error)
+    return false
+  }
+}
+
+function writePendingCache(fm, location, context, snapshot) {
+  try {
+    ensureCacheDirectory(fm, location.pendingDirectory)
+    const entry = {
+      protocol: 1,
+      service: context.service,
+      identity: context.identity,
+      slotId: context.slotId,
+      family: context.family,
+      revision: snapshot.revision,
+      image: snapshot.image,
+      savedAt: new Date().toISOString()
+    }
+    fm.writeString(pendingCachePath(fm, location), JSON.stringify(entry))
+    return true
+  } catch (error) {
+    console.error("Agent Widget: pending cache write failed", error)
+    return false
+  }
+}
+
+function readDisplayCache(fm, location, context) {
+  const cached = readCache(fm, location, context)
+  const pending = readPendingCache(fm, location, context)
+  if (pending && (!cached || pending.revision > cached.revision)) return pending
+  if (pending) removePendingCache(fm, location)
+  return cached
 }
 
 function describeError(error, cached) {
@@ -581,7 +643,7 @@ async function main() {
   try {
     fm = FileManager.local()
     location = getCacheLocation(fm, context)
-    cached = readCache(fm, location, context)
+    cached = readDisplayCache(fm, location, context)
   } catch (error) {
     console.error("Agent Widget: cache access failed", error)
     cached = null
@@ -594,7 +656,7 @@ async function main() {
   } catch (error) {
     if (!(error instanceof WidgetError)) throw error
     if (fm && location) {
-      const latestCached = readCache(fm, location, context)
+      const latestCached = readDisplayCache(fm, location, context)
       if (latestCached) cached = latestCached
     }
     errorInfo = describeError(error, cached)
@@ -609,11 +671,20 @@ async function main() {
   if (snapshot) {
     let cacheWriteFailed = false
     if (fm && location) {
-      if (!writeCache(fm, location, context, snapshot)) cacheWriteFailed = true
+      if (!writeCache(fm, location, context, snapshot)) {
+        cacheWriteFailed = true
+        const available = readDisplayCache(fm, location, context)
+        if (!available || snapshot.revision > available.revision) {
+          writePendingCache(fm, location, context, snapshot)
+        }
+      } else {
+        const pending = readPendingCache(fm, location, context)
+        if (pending && snapshot.revision >= pending.revision) removePendingCache(fm, location)
+      }
     } else {
       cacheWriteFailed = true
     }
-    const latest = fm && location ? readCache(fm, location, context) : null
+    const latest = fm && location ? readDisplayCache(fm, location, context) : null
     const renderSnapshot = latest && latest.revision > snapshot.revision ? latest : snapshot
     if (cacheWriteFailed) {
       renderErrorState(

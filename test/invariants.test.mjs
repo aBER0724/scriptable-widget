@@ -349,3 +349,180 @@ test("three concurrent syncs keep rendered image and offline cache monotonic", a
     })
   }
 })
+
+test("latest displayed image survives a failed write before stale responses arrive", async () => {
+  const host = configuredHost()
+  const pngs = {
+    1: makePngForFamily("medium", "#123456"),
+    2: makePngForFamily("medium", "#234567"),
+    3: makePngForFamily("medium", "#345678"),
+    4: makePngForFamily("medium", "#456789")
+  }
+  const options = {
+    runsInWidget: true,
+    widgetFamily: "medium",
+    widgetParameter: "slot-a"
+  }
+  host.requestHandler = async () =>
+    snapshotResponse(
+      makeSnapshot({
+        slotId: "slot-a",
+        revision: 1,
+        family: "medium",
+        image: pngs[1]
+      })
+    )
+  const seed = await host.run(options)
+  assert.deepEqual(renderedImageBuffer(seed.widget), Buffer.from(pngs[1], "base64"))
+  assert.equal(latestCacheEntry(host).parsed.revision, 1)
+
+  host.failWrites = (filePath) => filePath.includes("-4.json")
+  const labels = ["A", "B", "C"]
+  const pending = new Map()
+  let notifyAll = null
+  const allRequested = new Promise((resolve) => {
+    notifyAll = resolve
+  })
+  host.requestHandler = () =>
+    new Promise((resolve, reject) => {
+      const label = labels[pending.size]
+      pending.set(label, { resolve, reject })
+      if (pending.size === 3) notifyAll()
+    })
+  const runs = {}
+  for (const label of labels) runs[label] = host.run(options)
+  await allRequested
+
+  pending.get("C").resolve(
+    snapshotResponse(
+      makeSnapshot({
+        slotId: "slot-a",
+        revision: 4,
+        family: "medium",
+        image: pngs[4]
+      })
+    )
+  )
+  const result4 = await runs.C
+  const image4 = Buffer.from(pngs[4], "base64")
+  assert.deepEqual(renderedImageBuffer(result4.widget), image4)
+  assert.ok(collectTexts(result4.widget).includes(COPY.syncFailed))
+  assert.equal(latestCacheEntry(host).parsed.revision, 1)
+
+  const shownAfterRev4 = Buffer.from(renderedImageBuffer(result4.widget))
+  pending.get("A").resolve(
+    snapshotResponse(
+      makeSnapshot({
+        slotId: "slot-a",
+        revision: 2,
+        family: "medium",
+        image: pngs[2]
+      })
+    )
+  )
+  const result2 = await runs.A
+  assert.deepEqual(
+    renderedImageBuffer(result2.widget),
+    shownAfterRev4,
+    "rev2 must not replace shown rev4"
+  )
+
+  pending.get("B").resolve(
+    snapshotResponse(
+      makeSnapshot({
+        slotId: "slot-a",
+        revision: 3,
+        family: "medium",
+        image: pngs[3]
+      })
+    )
+  )
+  const result3 = await runs.B
+  assert.deepEqual(
+    renderedImageBuffer(result3.widget),
+    shownAfterRev4,
+    "rev3 must not replace shown rev4"
+  )
+  assert.deepEqual(
+    host
+      .cacheEntries()
+      .map((entry) => entry.parsed.revision)
+      .sort((a, b) => a - b),
+    [1, 2, 3]
+  )
+  assert.equal(latestCacheEntry(host).parsed.revision, 3)
+
+  const handoffEntries = [...host.files.entries()]
+    .filter(
+      ([filePath]) =>
+        filePath.startsWith("/mock/Documents/") &&
+        !filePath.startsWith("/mock/Documents/AgentWidgetCache/") &&
+        filePath.endsWith(".json")
+    )
+    .map(([filePath, content]) => ({ filePath, content, parsed: JSON.parse(content) }))
+  assert.equal(handoffEntries.length, 1)
+  assert.equal(handoffEntries[0].parsed.revision, 4)
+  assert.deepEqual(Buffer.from(handoffEntries[0].parsed.image, "base64"), image4)
+  assert.equal(handoffEntries[0].parsed.service, "https://work.example")
+  assert.equal(handoffEntries[0].parsed.slotId, "slot-a")
+  assert.equal(handoffEntries[0].parsed.family, "medium")
+  assert.equal(handoffEntries[0].content.includes("token-a"), false)
+  assert.equal(handoffEntries[0].filePath.includes("token-a"), false)
+
+  const persistentBeforeOffline = host.cacheEntries().map((entry) => entry.content)
+  host.failWrites = null
+  host.requestHandler = async () => {
+    throw new Error("offline")
+  }
+  const offline = await host.run(options)
+  assert.deepEqual(renderedImageBuffer(offline.widget), shownAfterRev4)
+  const offlineTexts = collectTexts(offline.widget)
+  assert.ok(offlineTexts.includes(COPY.offline))
+  assert.ok(offlineTexts.includes(COPY.showingCached))
+  assert.deepEqual(
+    host.cacheEntries().map((entry) => entry.content),
+    persistentBeforeOffline
+  )
+
+  for (const other of [
+    { server: "https://work.example", token: "token-b", slot: "slot-a", family: "medium" },
+    { server: "https://work.example", token: "token-a", slot: "slot-b", family: "medium" },
+    { server: "https://work.example", token: "token-a", slot: "slot-a", family: "small" },
+    { server: "https://other.example", token: "token-a", slot: "slot-a", family: "medium" }
+  ]) {
+    host.keychain.set("agent-widget.server", other.server)
+    host.keychain.set("agent-widget.token", other.token)
+    const isolated = await host.run({
+      runsInWidget: true,
+      widgetFamily: other.family,
+      widgetParameter: other.slot
+    })
+    assert.equal(renderedImageBuffer(isolated.widget), null)
+    const texts = collectTexts(isolated.widget)
+    assert.ok(texts.includes(COPY.offline))
+    assert.equal(texts.includes(COPY.showingCached), false)
+  }
+
+  host.keychain.set("agent-widget.server", "https://work.example")
+  host.keychain.set("agent-widget.token", "token-a")
+  host.failWrites = null
+  host.requestHandler = async () =>
+    snapshotResponse(
+      makeSnapshot({
+        slotId: "slot-a",
+        revision: 4,
+        family: "medium",
+        image: pngs[4]
+      })
+    )
+  const caughtUp = await host.run(options)
+  assert.deepEqual(renderedImageBuffer(caughtUp.widget), image4)
+  assert.equal(latestCacheEntry(host).parsed.revision, 4)
+  assert.equal(
+    [...host.files.keys()].filter(
+      (filePath) =>
+        filePath.startsWith("/mock/Documents/AgentWidgetPending/") && filePath.endsWith(".json")
+    ).length,
+    0
+  )
+})
