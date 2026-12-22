@@ -44,7 +44,10 @@ async function makeDataDir(t) {
   return dataDir
 }
 
-async function createRealServer(t, { env = {}, generator, start = {}, store: injectedStore } = {}) {
+async function createRealServer(
+  t,
+  { env = {}, generator, start = {}, store: injectedStore, logger } = {}
+) {
   const dataDir = await makeDataDir(t)
   const store =
     injectedStore ??
@@ -60,6 +63,7 @@ async function createRealServer(t, { env = {}, generator, start = {}, store: inj
     generator: realGenerator,
     dataDir,
     port: 0,
+    logger,
     ...start
   })
   t.after(() => closeServer(instance))
@@ -836,7 +840,9 @@ test("generate returns drafts without persisting and maps generator errors", asy
 })
 
 test("store corruption maps to a unified 500 error without crashing", async (t) => {
-  const { baseUrl, dataDir } = await createRealServer(t)
+  const logs = []
+  const logger = { error: (...args) => logs.push(args.map(String).join(" ")) }
+  const { baseUrl, dataDir } = await createRealServer(t, { logger })
   await request(baseUrl, "/api/v1/widgets", { method: "POST", token: TOKENS.admin, body: DUSK })
   const encoded = Buffer.from("dusk", "utf8").toString("hex")
   await fs.writeFile(path.join(dataDir, "widgets", encoded, "1.json"), "{broken", "utf8")
@@ -844,7 +850,17 @@ test("store corruption maps to a unified 500 error without crashing", async (t) 
   assert.equal(failed.status, 500)
   assert.deepEqual(Object.keys(failed.json), ["error"])
   assert.equal(failed.json.error.code, "STORE_CORRUPTED")
-  assert.equal(typeof failed.json.error.message, "string")
+  assert.deepEqual(Object.keys(failed.json.error).sort(), ["code", "message"])
+  assert.equal(failed.json.error.message, "Internal server error")
+  assert.equal(failed.text.includes(dataDir), false)
+  assert.equal(failed.text.includes("Corrupted JSON"), false)
+  assert.equal(logs.length, 1)
+  assert.match(logs[0], /STORE_CORRUPTED/)
+  assert.match(logs[0], /Corrupted JSON/)
+  for (const secret of Object.values(TOKENS)) assert.equal(logs[0].includes(secret), false)
+  for (const forbidden of [DUSK.name, DUSK.id, DUSK.defaults.title, DUSK.views.small]) {
+    assert.equal(logs[0].includes(forbidden), false)
+  }
   assert.equal((await request(baseUrl, "/")).status, 200)
 })
 

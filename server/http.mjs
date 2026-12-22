@@ -79,15 +79,15 @@ function sendJson(res, status, payload, headers = {}) {
 }
 
 function mapError(error) {
+  let mapped
   if (error instanceof HttpError) {
-    return {
+    mapped = {
       status: error.status,
       code: error.code,
       message: error.message,
       headers: error.headers
     }
-  }
-  if (
+  } else if (
     error &&
     typeof error === "object" &&
     Number.isInteger(error.status) &&
@@ -96,19 +96,31 @@ function mapError(error) {
     typeof error.code === "string" &&
     typeof error.message === "string"
   ) {
-    return { status: error.status, code: error.code, message: error.message, headers: {} }
+    mapped = { status: error.status, code: error.code, message: error.message, headers: {} }
+  } else {
+    return { status: 500, code: "INTERNAL_ERROR", message: "Internal server error", headers: {} }
   }
-  return { status: 500, code: "INTERNAL_ERROR", message: "Internal server error", headers: {} }
+  if (mapped.status === 500) mapped.message = "Internal server error"
+  return mapped
 }
 
-function handleFailure(res, error, logger) {
+function redactSecrets(value, secrets) {
+  let text = String(value)
+  for (const secret of secrets) {
+    if (secret.length > 0) text = text.split(secret).join("[redacted]")
+  }
+  return text
+}
+
+function handleFailure(res, error, logger, secrets) {
   if (res.headersSent) {
     res.destroy(error instanceof Error ? error : undefined)
     return
   }
   const mapped = mapError(error)
   if (mapped.status >= 500) {
-    logger.error("server: request failed", error instanceof Error ? error.message : String(error))
+    const detail = redactSecrets(error instanceof Error ? error.message : String(error), secrets)
+    logger.error(`server: request failed (${mapped.status} ${mapped.code}): ${detail}`)
   }
   const headers = { ...mapped.headers }
   if (mapped.status === 401) headers["WWW-Authenticate"] = "Bearer"
@@ -384,9 +396,12 @@ export function createHttpServer({
     webRoot: path.resolve(webRoot),
     logger
   }
+  const secrets = ROLES.map((role) => tokens[role]).sort(
+    (left, right) => right.length - left.length
+  )
   return http.createServer((req, res) => {
     handleRequest(req, res, context).catch((error) => {
-      handleFailure(res, error, logger)
+      handleFailure(res, error, logger, secrets)
     })
   })
 }
