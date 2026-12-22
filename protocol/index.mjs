@@ -18,7 +18,6 @@ const MAX_PARAM_VALUE_LENGTH = 512
 
 const SVG_NAMESPACE = "http://www.w3.org/2000/svg"
 const PARAM_KEY_PATTERN = /^[A-Za-z][A-Za-z0-9_]{0,63}$/
-const PLACEHOLDER_PATTERN = /\{\{([A-Za-z][A-Za-z0-9_]{0,63})\}\}/g
 const ID_PATTERN = /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/
 const URL_FUNCTION_PATTERN = /url\s*\(/gi
 
@@ -152,26 +151,97 @@ function placeholderValue(values, key) {
   return values[key]
 }
 
-function substituteText(text, values) {
-  return text.replace(PLACEHOLDER_PATTERN, (_match, key) => placeholderValue(values, key))
-}
-
-function placeholderKeys(text) {
-  return Array.from(text.matchAll(/\{\{([A-Za-z][A-Za-z0-9_]{0,63})\}\}/g), (match) => match[1])
+function decodedRawBoundaries(raw, decoded) {
+  const boundaries = new Array(decoded.length + 1).fill(-1)
+  let rawIndex = 0
+  let decodedIndex = 0
+  boundaries[0] = 0
+  while (rawIndex < raw.length) {
+    const code = raw.charCodeAt(rawIndex)
+    if (code === 0x26) {
+      const end = raw.indexOf(";", rawIndex + 1)
+      if (end === -1) fail("cannot map text entity without terminator")
+      const entity = raw.slice(rawIndex + 1, end)
+      let decodedChar
+      if (entity === "amp") decodedChar = "&"
+      else if (entity === "lt") decodedChar = "<"
+      else if (entity === "gt") decodedChar = ">"
+      else if (entity === "quot") decodedChar = '"'
+      else if (entity === "apos") decodedChar = "'"
+      else if (entity.startsWith("#x") || entity.startsWith("#X")) {
+        if (!/^[0-9A-Fa-f]+$/.test(entity.slice(2))) fail(`cannot map text entity: &${entity};`)
+        decodedChar = String.fromCodePoint(Number.parseInt(entity.slice(2), 16))
+      } else if (entity.startsWith("#")) {
+        if (!/^[0-9]+$/.test(entity.slice(1))) fail(`cannot map text entity: &${entity};`)
+        decodedChar = String.fromCodePoint(Number.parseInt(entity.slice(1), 10))
+      } else {
+        fail(`cannot map text entity: &${entity};`)
+      }
+      if (decodedIndex + decodedChar.length > decoded.length) {
+        fail("text entity mapping mismatch")
+      }
+      if (decoded.slice(decodedIndex, decodedIndex + decodedChar.length) !== decodedChar) {
+        fail(`text entity mapping mismatch at &${entity};`)
+      }
+      boundaries[decodedIndex] = rawIndex
+      decodedIndex += decodedChar.length
+      rawIndex = end + 1
+      boundaries[decodedIndex] = rawIndex
+      continue
+    }
+    if (code === 0x0d) {
+      const nextCode = raw.charCodeAt(rawIndex + 1)
+      const rawLength = nextCode === 0x0a || nextCode === 0x85 ? 2 : 1
+      if (decodedIndex >= decoded.length || decoded[decodedIndex] !== "\n") {
+        fail("line ending mapping mismatch")
+      }
+      boundaries[decodedIndex] = rawIndex
+      decodedIndex += 1
+      rawIndex += rawLength
+      boundaries[decodedIndex] = rawIndex
+      continue
+    }
+    if (code === 0x85 || code === 0x2028) {
+      if (decodedIndex >= decoded.length || decoded[decodedIndex] !== "\n") {
+        fail("line ending mapping mismatch")
+      }
+      boundaries[decodedIndex] = rawIndex
+      decodedIndex += 1
+      rawIndex += 1
+      boundaries[decodedIndex] = rawIndex
+      continue
+    }
+    if (decodedIndex >= decoded.length || decoded.charCodeAt(decodedIndex) !== code) {
+      fail("cannot map text node bytes to decoded text")
+    }
+    boundaries[decodedIndex] = rawIndex
+    decodedIndex += 1
+    rawIndex += 1
+    boundaries[decodedIndex] = rawIndex
+  }
+  if (decodedIndex !== decoded.length) {
+    fail("cannot map text node bytes to decoded text")
+  }
+  return boundaries
 }
 
 function substituteTextNode(raw, decoded, values) {
-  const rawKeys = placeholderKeys(raw)
-  const decodedKeys = placeholderKeys(decoded)
-  if (
-    rawKeys.length === decodedKeys.length &&
-    rawKeys.every((key, index) => key === decodedKeys[index])
-  ) {
-    return raw.replace(PLACEHOLDER_PATTERN, (_match, key) =>
-      escapeXmlText(placeholderValue(values, key))
-    )
+  const matches = Array.from(decoded.matchAll(/\{\{([A-Za-z][A-Za-z0-9_]{0,63})\}\}/g))
+  if (matches.length === 0) return raw
+  const boundaries = decodedRawBoundaries(raw, decoded)
+  const parts = []
+  let cursor = 0
+  for (const match of matches) {
+    const start = boundaries[match.index]
+    const end = boundaries[match.index + match[0].length]
+    if (start < cursor || end < start) {
+      fail("cannot map placeholder to text node bytes")
+    }
+    parts.push(raw.slice(cursor, start), escapeXmlText(placeholderValue(values, match[1])))
+    cursor = end
   }
-  return escapeXmlText(substituteText(decoded, values))
+  parts.push(raw.slice(cursor))
+  return parts.join("")
 }
 
 function fail(message) {

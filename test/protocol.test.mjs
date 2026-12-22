@@ -256,6 +256,15 @@ test("minimal substitution does not inflate unrelated XML toward the 64 KiB limi
   const entityBound = smallWidget(entitySvg, { label: "Hi" })
   assert.equal(validateWidget(entityBound), entityBound)
   assert.equal(pngInfo(renderWidget(entityBound, "small")).width, 320)
+
+  const encodedText = `<text x="12" y="80" ${FONT} font-size="12">&#123;&#123;label&#125;&#125;${"&#39;".repeat(1000)}</text>`
+  const encodedBase = `${entityPrefix}${encodedText}${entitySuffix}`
+  const encodedSvg = `${entityPrefix}${encodedText}${" ".repeat(65300 - Buffer.byteLength(encodedBase))}${entitySuffix}`
+  assert.equal(Buffer.byteLength(encodedSvg), 65300)
+  const encodedBound = smallWidget(encodedSvg, { label: "Hi" })
+  assert.equal(validateWidget(encodedBound), encodedBound)
+  assert.equal(pngInfo(renderWidget(encodedBound, "small")).width, 320)
+  assert.equal(pngInfo(renderWidget(encodedBound, "small", { label: "Yo" })).width, 320)
 })
 
 test("defaults and override values share the Unicode length limit", () => {
