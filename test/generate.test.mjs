@@ -290,6 +290,47 @@ test("HTTP errors and transport failures are distinguishable and never leak cred
   assert.equal(networkValidator.calls.length, 0)
 })
 
+test(
+  "non-2xx response cancels an open error stream and aborts without waiting for cancel",
+  { timeout: 1000 },
+  async () => {
+    const secretBody = `upstream body with ${ENV.OPENAI_API_KEY}`
+    let requestSignal = null
+    let cancelled = false
+    let bodyRead = false
+    const openBody = {
+      cancel() {
+        cancelled = true
+        return new Promise(() => undefined)
+      },
+      getReader() {
+        bodyRead = true
+        return { read: () => new Promise(() => undefined) }
+      },
+      text() {
+        bodyRead = true
+        return Promise.resolve(secretBody)
+      }
+    }
+    const fetchImpl = async (...args) => {
+      requestSignal = args[1].signal
+      return { ok: false, status: 503, body: openBody }
+    }
+    const { validateWidget, calls: validatorCalls } = makeValidator()
+    const generator = createGenerator({ env: ENV, fetchImpl, validateWidget, timeoutMs: 10000 })
+    await rejectsGenerate(generator.generate("draw"), {
+      status: 502,
+      code: "MODEL_HTTP_ERROR",
+      message: /503/,
+      forbidden: [ENV.OPENAI_API_KEY, "upstream body"]
+    })
+    assert.equal(requestSignal.aborted, true)
+    assert.equal(cancelled, true)
+    assert.equal(bodyRead, false)
+    assert.equal(validatorCalls.length, 0)
+  }
+)
+
 test("timeouts abort the transport and report a distinct timeout error", async () => {
   let seenSignal = null
   const hangingFetch = (...args) => {
@@ -399,6 +440,38 @@ test("local HTTP model timeout aborts the request and closes the connection", as
   await rejectsGenerate(generator.generate("slow model"), { status: 504, code: "GENERATE_TIMEOUT" })
   await closed
   assert.equal(server.requests.length, 1)
+})
+
+test("local HTTP 503 open stream is cancelled and aborted promptly", async (t) => {
+  let chunksSent = 0
+  let releaseClose
+  const closed = new Promise((resolve) => {
+    releaseClose = resolve
+  })
+  const server = await startLocalModel((...args) => {
+    const res = args[1]
+    res.writeHead(503, { "Content-Type": "application/json" })
+    res.on("close", releaseClose)
+    const chunk = Buffer.alloc(64 * 1024, 120)
+    const pump = () => {
+      if (res.destroyed || chunksSent >= 2048) return
+      chunksSent += 1
+      if (res.write(chunk)) setImmediate(pump)
+      else res.once("drain", pump)
+    }
+    pump()
+  })
+  t.after(() => server.close())
+  const generator = createGenerator({ env: localEnv(server.baseUrl), timeoutMs: 1000 })
+  await rejectsGenerate(generator.generate("error stream"), {
+    status: 502,
+    code: "MODEL_HTTP_ERROR",
+    message: /503/,
+    forbidden: ["local-test-key"]
+  })
+  await closed
+  assert.equal(server.requests.length, 1)
+  assert.ok(chunksSent < 256, `sent ${chunksSent} chunks before cancellation`)
 })
 
 test("local HTTP model oversized stream is cancelled at the byte limit before it ends", async (t) => {

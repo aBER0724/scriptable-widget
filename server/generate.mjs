@@ -31,6 +31,18 @@ function endpointFor(baseUrl) {
   return `${baseUrl.replace(/\/+$/, "")}/chat/completions`
 }
 
+function releaseFailedResponse(response, controller) {
+  try {
+    const cancellation = response.body?.cancel?.()
+    if (cancellation && typeof cancellation.catch === "function") {
+      cancellation.catch(() => undefined)
+    }
+  } catch {
+    // Cleanup failure must not replace the upstream HTTP error.
+  }
+  controller.abort()
+}
+
 async function readLimitedText(response, timeoutPromise) {
   if (!response.body || typeof response.body.getReader !== "function") {
     const text = await Promise.race([response.text(), timeoutPromise])
@@ -152,6 +164,7 @@ export function createGenerator(options = {}) {
         throw new GenerateError(502, "MODEL_REQUEST_FAILED", "Model transport returned no response")
       }
       if (!response.ok) {
+        releaseFailedResponse(response, controller)
         throw new GenerateError(
           502,
           "MODEL_HTTP_ERROR",
