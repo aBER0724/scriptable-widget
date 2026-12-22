@@ -13,11 +13,11 @@
 ## 任务
 
 - [x] T1 基础门禁（dev-1，cc9151b，合入 15900da，复审 PASS，main verify 通过，2 个语法检查，尚无测试）。依赖无。`package.json`、`package-lock.json`、`scripts/verify.mjs`、`AGENTS.md`、`.gitignore`。提供 npm ci、npm run verify；预装 T2 需要的 @resvg/resvg-js、saxes、ajv，不引入前端构建。最小检查现有跟踪 JS 的 Scriptable 语法（支持顶层 await），发现 test/*.test.mjs；不得扫描其他工作树。验收 `npm ci && npm run verify`，不要求将无关本地脚本入库。
-- [x] T2 作品协议及渲染（dev-3，351e3f8，复审 PASS，待主线合入验证）。依赖 T1 合入后验收。`protocol/`、`examples/`、`test/protocol.test.mjs`。提供 schema、Agent 编写规范、两个风格明显不同且三尺寸齐全的作品、共享校验与栅格化，校验 viewBox 和输出裁切/非法 SVG/资源上限与文本转义。验收 `node --test test/protocol.test.mjs`，含 6 张 PNG 尺寸与拒绝用例。
+- [x] T2 作品协议及渲染（dev-3，351e3f8，复审 PASS，已合入 dc6e510，main verify 与15项测试通过）。依赖 T1 合入后验收。`protocol/`、`examples/`、`test/protocol.test.mjs`。提供 schema、Agent 编写规范、两个风格明显不同且三尺寸齐全的作品、共享校验与栅格化，校验 viewBox 和输出裁切/非法 SVG/资源上限与文本转义。验收 `node --test test/protocol.test.mjs`，含 6 张 PNG 尺寸与拒绝用例。
   - 阻断：`protocol/index.mjs:194` 的偏移映射固定使用 XML 1.0 规则。声明 XML 1.1 时，同一文本节点中出现 `{{label}}` 和 U+0085、U+2028 或 CR 后接 U+0085，`ca36054` 接受，`03e5202` 报 `cannot map text node bytes to decoded text`。现有 14 项测试通过，但未覆盖 XML 1.1。重启时按解析器实际 XML 版本同时覆盖两版及 CRLF 对照，保留字符引用与 64 KiB 边界测试。
 - [x] T3 Scriptable 客户端（dev-4，96a2c23，复审 PASS，已合入 2833ee6，main verify 通过，19 项测试）。依赖 T1 合入后验收。`scriptable/`、`test/scriptable.test.mjs`。首次配置与 Keychain、槽位、刷新、交互降级、独立缓存及错误提示。验收 `node --test test/scriptable.test.mjs`，以本地模拟验证切换、离线、错误快照、动作与回退，标明真机差异。
 - [x] T4 Web 工作台（dev-2，fc67754，复审 PASS，已合入 9e38632，main verify 通过，28 项测试）。依赖 T1 合入后验收。`web/`、`test/web.test.mjs`。原生 HTML/CSS/JS，移动与桌面适配；作品库、上传/编辑、三尺寸预览与可切换的安全线/出血线、调参、选择槽位和历史版本、切换、内嵌 Agent 生成及试画、错误反馈。验收 `node --test test/web.test.mjs` 覆盖请求/状态和失败；浏览器走查由 T7 负责。
-- [>] T5a 作品库及槽位（dev-4，b9473bb，13 项测试与完整门禁通过，待复审）。依赖 T2。`server/store.mjs`、`test/store.test.mjs`。持久化与原子更新、历史版本、参数和尺寸约束、快照。验收 `node --test test/store.test.mjs` 含重启、版本、并发、失败与隔离。
+- [!] T5a 作品库及槽位（dev-4，复审发现非法参数、跨实例并发和大小写路径冲突，返工中）。依赖 T2。`server/store.mjs`、`test/store.test.mjs`。持久化与原子更新、历史版本、参数和尺寸约束、快照。验收 `node --test test/store.test.mjs` 含重启、版本、并发、失败与隔离。
 - [>] T5b 模型接口（dev-2，开发中）。依赖 T2。`server/generate.mjs`、`test/generate.test.mjs`。可配置 OpenAI 兼容生成（超时、受限、重新校验），只返回草稿。验收 `node --test test/generate.test.mjs` 本地模型替身，覆盖未配置、失败和无效作品。
 - [ ] T5c 云端服务。依赖 T2、T4、T5a、T5b、T6。依赖 T4、T5a、T5b、T6。`server/index.mjs`、`server/http.mjs`、`package.json`、`test/server.test.mjs`。静态页、全部 API、分权、npm start（node server/index.mjs）。验收 `node --test test/server.test.mjs` 真实本地 HTTP 测全部端点、错误和权限矩阵。
 - [x] T6 完整门禁和 CI（dev-1，14cffd6，复审 PASS，已合入 69a1a20，latest main verify 通过：syntax 9 / format 19 / lint 17 / tests 3 / line count 20 / unused 通过；Windows/Linux CI 尚未实跑）。依赖 T1。`scripts/`、`package*.json`、lint 配置、`.github/workflows/`。跨三系统 `npm ci && npm run verify`，加适用的 lint/格式、未使用代码、手写源码行数检查；不修改其他任务文件，不检查第三方代码。无编译和类型构建的纯 JS 不引入空步骤。T5、T7 的真实运行用例随 test 自动纳入。
