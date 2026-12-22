@@ -19,6 +19,7 @@ const COPY = {
 const KEYCHAIN_SERVER = "agent-widget.server";
 const KEYCHAIN_TOKEN = "agent-widget.token";
 const CACHE_DIRECTORY = "AgentWidgetCache";
+const MAX_CACHE_REVISIONS = 3;
 const REFRESH_INTERVAL_MS = 15 * 60 * 1000;
 const SLOT_PATTERN = /^[a-zA-Z0-9_-]{1,64}$/;
 
@@ -205,10 +206,10 @@ async function fetchSnapshot(server, token, slot, family, cachedRevision) {
   return validateSnapshot(parsed, { slot, family }, cachedRevision);
 }
 
-function getCachePaths(fm, context) {
+function getCacheLocation(fm, context) {
   const directory = fm.joinPath(fm.documentsDirectory(), CACHE_DIRECTORY);
   const key = hashString([context.service, context.identity, context.slotId, context.family].join("\n"));
-  return { directory, path: fm.joinPath(directory, `${key}.json`) };
+  return { directory, key, prefix: `${key}-`, suffix: ".json" };
 }
 
 function ensureCacheDirectory(fm, directory) {
@@ -221,9 +222,28 @@ function ensureCacheDirectory(fm, directory) {
   if (!exists) fm.createDirectory(directory, true);
 }
 
-function readCache(fm, path, context) {
+function listCacheCandidates(fm, location) {
+  if (!fm.fileExists(location.directory)) return [];
+  const names = fm.listContents(location.directory);
+  if (!Array.isArray(names)) return [];
+  const candidates = [];
+  for (const rawName of names) {
+    if (typeof rawName !== "string") continue;
+    const name = rawName.includes("/") ? rawName.slice(rawName.lastIndexOf("/") + 1) : rawName;
+    if (!name.startsWith(location.prefix) || !name.endsWith(location.suffix)) continue;
+    const revisionText = name.slice(location.prefix.length, name.length - location.suffix.length);
+    if (!/^[1-9][0-9]*$/.test(revisionText)) continue;
+    candidates.push({
+      path: fm.joinPath(location.directory, name),
+      revision: Number(revisionText)
+    });
+  }
+  candidates.sort((a, b) => b.revision - a.revision);
+  return candidates;
+}
+
+function readCacheEntry(fm, path, context) {
   try {
-    if (!fm.fileExists(path)) return null;
     const raw = fm.readString(path);
     if (typeof raw !== "string") return null;
     const entry = JSON.parse(raw);
@@ -252,9 +272,38 @@ function readCache(fm, path, context) {
   }
 }
 
-function writeCache(fm, directory, path, context, snapshot) {
+function readCache(fm, location, context) {
   try {
-    ensureCacheDirectory(fm, directory);
+    const candidates = listCacheCandidates(fm, location);
+    for (const candidate of candidates) {
+      const entry = readCacheEntry(fm, candidate.path, context);
+      if (entry) return entry;
+    }
+    return null;
+  } catch (error) {
+    console.error("Agent Widget: cache read failed", error);
+    return null;
+  }
+}
+
+function pruneCache(fm, location) {
+  try {
+    const candidates = listCacheCandidates(fm, location);
+    for (let index = MAX_CACHE_REVISIONS; index < candidates.length; index += 1) {
+      try {
+        fm.remove(candidates[index].path);
+      } catch (error) {
+        console.error("Agent Widget: cache prune failed", error);
+      }
+    }
+  } catch (error) {
+    console.error("Agent Widget: cache prune failed", error);
+  }
+}
+
+function writeCache(fm, location, context, snapshot) {
+  try {
+    ensureCacheDirectory(fm, location.directory);
     const entry = {
       protocol: 1,
       service: context.service,
@@ -265,7 +314,9 @@ function writeCache(fm, directory, path, context, snapshot) {
       image: snapshot.image,
       savedAt: new Date().toISOString()
     };
+    const path = fm.joinPath(location.directory, `${location.key}-${snapshot.revision}${location.suffix}`);
     fm.writeString(path, JSON.stringify(entry));
+    pruneCache(fm, location);
     return true;
   } catch (error) {
     console.error("Agent Widget: cache write failed", error);
@@ -337,7 +388,7 @@ function renderArtwork(widget, image, family) {
 
 function attachArtworkRefresh(stack, widget, slot, family) {
   if (typeof stack.setAction === "function") {
-    stack.setAction(null, { id: "refresh" });
+    stack.setAction(COPY.refresh, { id: "refresh" });
     return;
   }
   if (typeof widget.addRefreshButton === "function") {
@@ -486,12 +537,13 @@ async function main() {
     slotId: slot,
     family
   };
-  const fm = FileManager;
-  let paths = null;
+  let fm = null;
+  let location = null;
   let cached = null;
   try {
-    paths = getCachePaths(fm, context);
-    cached = readCache(fm, paths.path, context);
+    fm = FileManager.local();
+    location = getCacheLocation(fm, context);
+    cached = readCache(fm, location, context);
   } catch (error) {
     console.error("Agent Widget: cache access failed", error);
     cached = null;
@@ -509,7 +561,7 @@ async function main() {
 
   const widget = createWidgetBase();
   if (snapshot) {
-    if (paths) writeCache(fm, paths.directory, paths.path, context, snapshot);
+    if (fm && location) writeCache(fm, location, context, snapshot);
     const stack = renderArtwork(widget, snapshot.imageObject, family);
     attachArtworkRefresh(stack, widget, slot, family);
   } else {
