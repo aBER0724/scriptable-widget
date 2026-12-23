@@ -25,6 +25,7 @@ const BASE_ENV = {
 const PACKAGE_JSON = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"))
 const ROOT_DIR = path.resolve(import.meta.dirname, "..")
 const SERVER_ENTRY = path.join(ROOT_DIR, "server", "index.mjs")
+const SIGTERM_RELAY = new URL("./helpers/sigterm-relay.mjs", import.meta.url).href
 
 function clone(value) {
   return JSON.parse(JSON.stringify(value))
@@ -889,24 +890,20 @@ test("createHttpServer requires injected store and generator objects", () => {
   )
 })
 
-test("node server/index.mjs starts from env, serves requests and shuts down cleanly", async (t) => {
-  const dataDir = await makeDataDir(t)
-  const child = spawn(
-    process.execPath,
-    ["--import", path.resolve(ROOT_DIR, "test", "helpers", "sigterm-relay.mjs"), SERVER_ENTRY],
-    {
-      cwd: ROOT_DIR,
-      env: {
-        ...process.env,
-        ...BASE_ENV,
-        PORT: "0",
-        DATA_DIR: dataDir
-      },
-      stdio: ["ignore", "pipe", "pipe", "ipc"]
-    }
-  )
+async function startEntryServer(t, dataDir, preload) {
+  const nodeArgs = preload ? ["--import", preload, SERVER_ENTRY] : [SERVER_ENTRY]
+  const child = spawn(process.execPath, nodeArgs, {
+    cwd: ROOT_DIR,
+    env: {
+      ...process.env,
+      ...BASE_ENV,
+      PORT: "0",
+      DATA_DIR: dataDir
+    },
+    stdio: preload ? ["ignore", "pipe", "pipe", "ipc"] : ["ignore", "pipe", "pipe"]
+  })
   t.after(() => {
-    if (child.exitCode === null) child.kill("SIGKILL")
+    if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL")
   })
   let stdout = ""
   let stderr = ""
@@ -940,9 +937,32 @@ test("node server/index.mjs starts from env, serves requests and shuts down clea
     assert.equal(stdout.includes(secret), false)
     assert.equal(stderr.includes(secret), false)
   }
+  return child
+}
+
+async function awaitCleanExit(child, timeoutError) {
   const exit = await new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
-      if (child.exitCode === null) child.kill("SIGKILL")
+      if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL")
+      reject(new Error(timeoutError))
+    }, 10000)
+    const onExit = (code, signal) => {
+      clearTimeout(timer)
+      resolve({ code, signal })
+    }
+    child.once("exit", onExit)
+  })
+  assert.equal(exit.code, 0)
+  assert.equal(exit.signal, null)
+  return exit
+}
+
+test("node server/index.mjs starts from env, serves requests and shuts down cleanly", async (t) => {
+  const dataDir = await makeDataDir(t)
+  const child = await startEntryServer(t, dataDir, SIGTERM_RELAY)
+  const exit = await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL")
       reject(new Error("server did not shut down after IPC SIGTERM relay"))
     }, 10000)
     const onExit = (code, signal) => {
@@ -955,3 +975,14 @@ test("node server/index.mjs starts from env, serves requests and shuts down clea
   assert.equal(exit.code, 0)
   assert.equal(exit.signal, null)
 })
+
+test(
+  "node server/index.mjs shuts down cleanly on POSIX SIGTERM",
+  { skip: process.platform === "win32" },
+  async (t) => {
+    const dataDir = await makeDataDir(t)
+    const child = await startEntryServer(t, dataDir, null)
+    child.kill("SIGTERM")
+    await awaitCleanExit(child, "server did not shut down after real SIGTERM")
+  }
+)
