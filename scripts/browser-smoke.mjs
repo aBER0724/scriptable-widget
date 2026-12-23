@@ -13,6 +13,8 @@ const screensDir = path.join(root, ".tmp", "browser-smoke-screens")
 const runDir = path.join(root, ".tmp", `browser-smoke-${randomBytes(4).toString("hex")}`)
 const dataDir = path.join(runDir, "data")
 const profileDir = path.join(runDir, "chromium-profile")
+const commandTimeoutMs = 30000
+const SLOT_NOTICE = "槽位已保存，等待手机同步。也可点按小组件同步。"
 const tokens = {
   admin: `smoke-admin-${randomBytes(12).toString("hex")}`,
   agent: `smoke-agent-${randomBytes(12).toString("hex")}`,
@@ -84,7 +86,14 @@ function reserveFreePort() {
   })
 }
 
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+function rejectionAfter(ms, label) {
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      resolve({ timeout: true, label })
+    }, ms)
+    timer.unref?.()
+  })
+}
 
 function launchChromium(port) {
   const binary = findChromeBinary()
@@ -102,8 +111,16 @@ function launchChromium(port) {
     ],
     { stdio: ["ignore", "ignore", "pipe"] }
   )
-  child.stderr.on("data", () => {})
-  return child
+  const ready = new Promise((resolve, reject) => {
+    child.stderr.on("data", (chunk) => {
+      const match = /DevTools listening on (ws:\/\/127\.0\.0\.1:\d+)/.exec(String(chunk))
+      if (match) resolve(match[1])
+    })
+    child.once("exit", (code) => {
+      reject(new Error(`Chromium exited early with code ${code}`))
+    })
+  })
+  return { child, ready }
 }
 
 class CdpPage {
@@ -113,6 +130,10 @@ class CdpPage {
     this.pending = new Map()
     this.events = new Map()
     this.pageErrors = []
+    this.closed = false
+    this.closedAbort = new Promise((resolve) => {
+      this.resolveClosed = resolve
+    })
   }
 
   connect() {
@@ -130,36 +151,71 @@ class CdpPage {
       if (message.id !== undefined && this.pending.has(message.id)) {
         const entry = this.pending.get(message.id)
         this.pending.delete(message.id)
-        if (message.error) entry.reject(message.error)
-        else entry.resolve(message.result)
+        entry.settle(message)
         return
       }
       if (message.method === "Runtime.exceptionThrown") {
         this.pageErrors.push(message.params?.exceptionDetails?.text ?? "page exception")
       }
       const handlers = this.events.get(message.method)
-      if (handlers) for (const handler of handlers) handler(message.params)
+      if (handlers) for (const handler of [...handlers]) handler(message.params)
+    })
+    this.ws.addEventListener("close", () => {
+      this.closed = true
+      for (const entry of this.pending.values()) {
+        entry.settle({ id: entry.id, error: { message: "CDP connection closed" } })
+      }
+      this.pending.clear()
+      this.resolveClosed({ closed: true })
     })
     return Promise.all([this.send("Page.enable"), this.send("Runtime.enable")])
   }
 
   send(method, params = {}) {
+    if (this.closed) {
+      return Promise.reject(new Error(`CDP ${method} failed: connection closed`))
+    }
     const id = this.nextId++
     const payload = JSON.stringify({ id, method, params })
     return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pending.delete(id)
+        reject(new Error(`CDP ${method} timed out after ${commandTimeoutMs}ms`))
+      }, commandTimeoutMs)
+      timer.unref?.()
       this.pending.set(id, {
-        resolve,
-        reject: (error) => reject(new Error(`CDP ${method} failed: ${error.message}`)),
-        value: null
+        id,
+        settle: (message) => {
+          clearTimeout(timer)
+          if (message.error) reject(new Error(`CDP ${method} failed: ${message.error.message}`))
+          else resolve(message.result)
+        }
       })
       this.ws.send(payload)
     })
   }
 
-  once(method) {
-    return new Promise((resolve) => {
+  once(method, timeoutMs = commandTimeoutMs) {
+    let handler
+    const event = new Promise((resolve) => {
+      handler = (params) => resolve(params)
       const handlers = this.events.get(method) ?? []
-      this.events.set(method, [...handlers, resolve])
+      this.events.set(method, [...handlers, handler])
+    })
+    const timeout = rejectionAfter(timeoutMs, `CDP event ${method}`)
+    return Promise.race([event, timeout, this.closedAbort]).then((outcome) => {
+      const handlers = this.events.get(method) ?? []
+      this.events.set(
+        method,
+        handlers.filter((item) => item !== handler)
+      )
+      if (outcome && outcome.timeout) {
+        throw new Error(`CDP event ${method} timed out after ${timeoutMs}ms`)
+      }
+      if (outcome && outcome.closed) {
+        throw new Error(`CDP event ${method} aborted: connection closed`)
+      }
+      return outcome
     })
   }
 
@@ -182,17 +238,11 @@ class CdpPage {
     const result = await this.send("Page.navigate", { url })
     if (result.errorText) throw new Error(`navigate to ${url} failed: ${result.errorText}`)
     await loaded
+    const normalized = url.endsWith("/") ? url : `${url}/`
     await waitFor(
       this,
       `document ready for ${url}`,
-      async () => {
-        const ready = await this.evaluate(
-          "JSON.stringify({ href: location.href, ready: document.readyState })"
-        )
-        const parsed = JSON.parse(ready)
-        const normalized = url.endsWith("/") ? url : `${url}/`
-        return parsed.href === normalized && parsed.ready === "complete" ? true : parsed
-      },
+      `location.href === ${JSON.stringify(normalized)} && document.readyState === "complete"`,
       30000
     )
   }
@@ -216,22 +266,28 @@ class CdpPage {
   }
 }
 
-async function waitFor(page, label, probe, timeoutMs = 20000) {
-  const deadline = Date.now() + timeoutMs
-  let lastValue = null
-  while (Date.now() < deadline) {
-    try {
-      lastValue = await probe()
-      if (lastValue === true) return
-    } catch (error) {
-      lastValue = error
+function waitFor(page, label, expression, timeoutMs = 20000) {
+  const bounded = `new Promise((resolve, reject) => {
+    const started = Date.now()
+    const check = () => {
+      let value = false
+      try { value = Boolean(${expression}) } catch { value = false }
+      if (value) { resolve(true); return }
+      if (Date.now() - started > ${timeoutMs}) { reject(new Error(${JSON.stringify(label)})); return }
+      setTimeout(check, 120)
     }
-    await sleep(250)
-  }
-  throw new Error(
-    `timed out waiting for ${label} (last: ${lastValue instanceof Error ? lastValue.message : JSON.stringify(lastValue)})`
-  )
+    check()
+  })`
+  const timeout = rejectionAfter(timeoutMs + 10000, `${label} (browser stopped responding)`)
+  const pending = page.evaluate(bounded)
+  pending.catch(() => undefined)
+  return Promise.race([pending, timeout]).then((outcome) => {
+    if (outcome && outcome.timeout) {
+      throw new Error(`timed out waiting for ${outcome.label} and the page eval never returned`)
+    }
+  })
 }
+
 async function pageState(page) {
   return JSON.parse(
     await page.evaluate(`(() => {
@@ -283,6 +339,15 @@ const uploadFile = (page, selector, fileName, content) =>
     input.dispatchEvent(new Event("change", { bubbles: true }))
   })()`)
 
+const selectChip = (page, label) =>
+  page.evaluate(`(() => {
+    const chip = [...document.querySelectorAll(".version-chip")].find(
+      (candidate) => candidate.getAttribute("aria-label") === ${JSON.stringify(label)}
+    )
+    if (!chip) throw new Error("version chip not found: ${label}")
+    chip.click()
+  })()`)
+
 function startModelStub() {
   const requests = []
   const payload = JSON.stringify(GENERATED_WIDGET)
@@ -311,6 +376,28 @@ function closeHttpServer(httpServer) {
   })
 }
 
+async function fetchServerState(baseUrl) {
+  const headers = { Accept: "application/json", Authorization: `Bearer ${tokens.admin}` }
+  const [widgetsRes, slotsRes] = await Promise.all([
+    fetch(`${baseUrl}/api/v1/widgets`, { headers, cache: "no-store" }),
+    fetch(`${baseUrl}/api/v1/slots`, { headers, cache: "no-store" })
+  ])
+  assert.equal(widgetsRes.status, 200, "admin library request must succeed")
+  assert.equal(slotsRes.status, 200, "admin slots request must succeed")
+  const widgets = await widgetsRes.json()
+  const slots = await slotsRes.json()
+  return {
+    widgets: widgets.widgets.map((entry) => [entry.widget.id, entry.version, entry.widget.name]),
+    slots: slots.slots.map((slot) => [slot.id, slot.widgetId, slot.version, slot.family]),
+    revisions: slots.slots.map((slot) => slot.revision)
+  }
+}
+
+function assertServerState(actual, label, expectedWidgets, expectedSlots) {
+  assert.deepEqual(actual.widgets, expectedWidgets, `${label}: server library must match`)
+  assert.deepEqual(actual.slots, expectedSlots, `${label}: server slots must match`)
+}
+
 async function fetchSnapshot(baseUrl, slotId, family) {
   const response = await fetch(`${baseUrl}/api/v1/slots/${slotId}/snapshot?family=${family}`, {
     headers: { Accept: "application/json", Authorization: `Bearer ${tokens.device}` },
@@ -333,31 +420,26 @@ async function main() {
   fs.mkdirSync(screensDir, { recursive: true })
   fs.mkdirSync(dataDir, { recursive: true })
 
-  const stub = await startModelStub()
-  const debugPort = await reserveFreePort()
-  const browser = launchChromium(debugPort)
+  let stub = null
+  let browser = null
   let server = null
   let page = null
   try {
-    const devtools = `http://127.0.0.1:${debugPort}/json/version`
-    let version = null
-    for (let attempt = 0; attempt < 40 && !version; attempt += 1) {
-      try {
-        version = await fetch(devtools).then((response) => response.json())
-      } catch {
-        await sleep(250)
-      }
-    }
-    assert.ok(version, "Chromium remote debugging endpoint must respond")
-    const targets = await fetch(`http://127.0.0.1:${debugPort}/json/list`).then((response) =>
-      response.json()
-    )
-    const pageTarget = targets.find((target) => target.type === "page")
-    assert.ok(pageTarget, "a page target must be available")
-    page = new CdpPage(pageTarget.webSocketDebuggerUrl)
+    stub = await startModelStub()
+    const debugPort = await reserveFreePort()
+    const chromium = launchChromium(debugPort)
+    browser = chromium.child
+    const browserWs = await chromium.ready
+    const newTarget = await fetch(`http://127.0.0.1:${debugPort}/json/new?about:blank`, {
+      method: "PUT"
+    }).then((response) => {
+      assert.equal(response.status, 200, "Chromium must create a page target via /json/new")
+      return response.json()
+    })
+    page = new CdpPage(newTarget.webSocketDebuggerUrl)
     await page.connect()
     await page.start()
-    console.log(`smoke: chromium ${version.Browser} on 127.0.0.1:${debugPort}`)
+    console.log(`smoke: chromium ready via ${browserWs} (pid ${browser.pid})`)
 
     server = await startServer({
       port: 0,
@@ -374,37 +456,45 @@ async function main() {
 
     await page.setViewport(1280, 900)
     await page.navigate(server.url)
-    await waitFor(page, "auth view", async () =>
-      page.evaluate("!document.getElementById('auth-view').hidden")
-    )
+    await waitFor(page, "auth view", "!document.getElementById('auth-view').hidden")
 
-    console.log("smoke: phase 1 — empty library")
+    console.log("smoke: phase 1 — empty library against the real server")
     await fill(page, "#token-input", tokens.admin)
     await click(page, "#connect-button")
-    await waitFor(page, "workspace after connect", async () => {
-      const state = await pageState(page)
-      return state.workspaceHidden === false && state.emptyHidden === false
-    })
+    await waitFor(
+      page,
+      "workspace after connect",
+      "!document.getElementById('workspace').hidden && !document.getElementById('library-empty').hidden"
+    )
     let state = await pageState(page)
     assert.equal(state.chips.length, 0, "library must start empty")
     assert.ok(state.emptyText.includes("还没有作品。上传作品包，或让 Agent 生成草稿。"))
     assert.equal(state.overflow, 0, "desktop empty library must not overflow horizontally")
+    assertServerState(await fetchServerState(server.url), "empty library", [], [])
 
-    console.log("smoke: phase 2 — upload dusk and night-run, save versions")
+    console.log("smoke: phase 2 — upload dusk and night-run against the live slot-less server")
     await uploadFile(
       page,
       "#upload-input",
       "dusk.json",
       fs.readFileSync(path.join(examplesDir, "dusk.json"), "utf8")
     )
-    await waitFor(page, "dusk draft preview", async () => {
-      const current = await pageState(page)
-      return current.draft.includes("暮色") && current.previewWidth === 688
-    })
+    await waitFor(
+      page,
+      "dusk draft preview",
+      "document.getElementById('draft-meta').innerText.includes('暮色') && document.getElementById('preview-image').naturalWidth === 688"
+    )
     state = await pageState(page)
     assert.equal(state.chips.length, 0, "uploads must stay local drafts before saving")
+    assertServerState(
+      await fetchServerState(server.url),
+      "dusk draft (must not be persisted before saving)",
+      [],
+      []
+    )
     await click(page, "#save-version-button")
-    await waitFor(page, "dusk saved", async () => (await pageState(page)).chips.length === 1)
+    await waitFor(page, "dusk saved", "document.querySelectorAll('.version-chip').length === 1")
+    assertServerState(await fetchServerState(server.url), "dusk saved", [["dusk", 1, "暮色"]], [])
 
     await uploadFile(
       page,
@@ -412,76 +502,161 @@ async function main() {
       "night-run.json",
       fs.readFileSync(path.join(examplesDir, "night-run.json"), "utf8")
     )
-    await waitFor(page, "night-run draft preview", async () =>
-      (await pageState(page)).draft.includes("夜跑记录")
+    await waitFor(
+      page,
+      "night-run draft preview",
+      "document.getElementById('draft-meta').innerText.includes('夜跑记录')"
     )
     await click(page, "#save-version-button")
-    await waitFor(page, "night-run saved", async () => (await pageState(page)).chips.length === 2)
+    await waitFor(
+      page,
+      "night-run saved",
+      "document.querySelectorAll('.version-chip').length === 2"
+    )
     state = await pageState(page)
     assert.deepEqual(
       state.chips,
       ["暮色 版本 1", "夜跑记录 版本 1"],
       "library chips must list saved versions in library order"
     )
+    assertServerState(
+      await fetchServerState(server.url),
+      "night-run saved",
+      [
+        ["dusk", 1, "暮色"],
+        ["night-run", 1, "夜跑记录"]
+      ],
+      []
+    )
 
-    console.log("smoke: phase 3 — generate a draft through the local model stub")
+    console.log("smoke: phase 3 — bind home-1 to dusk v1 before any further draft actions")
+    await selectChip(page, "暮色 版本 1")
+    await waitFor(
+      page,
+      "dusk v1 selected",
+      "document.getElementById('draft-meta').innerText.includes('暮色') && document.getElementById('draft-meta').innerText.includes('版本 1')"
+    )
+    await fill(page, "#slot-input", "home-1")
+    await click(page, "#create-slot-button")
+    await waitFor(
+      page,
+      "slot created",
+      "document.querySelector('.slot-item') !== null && document.querySelector('.slot-item').innerText.includes('home-1')"
+    )
+    await click(page, "#apply-slot-button")
+    await waitFor(
+      page,
+      "slot apply notice",
+      `document.getElementById('slot-notice').textContent.includes(${JSON.stringify(SLOT_NOTICE)})`
+    )
+    const boundState = await fetchServerState(server.url)
+    assertServerState(
+      boundState,
+      "slot bound to dusk v1",
+      [
+        ["dusk", 1, "暮色"],
+        ["night-run", 1, "夜跑记录"]
+      ],
+      [["home-1", "dusk", 1, "medium"]]
+    )
+    assert.ok(boundState.revisions.every((revision) => Number.isInteger(revision) && revision >= 1))
+
+    console.log("smoke: phase 4 — generate a draft through the local model stub without persisting")
     await fill(page, "#agent-prompt", "画一张冒烟测试用的日落卡片")
     await click(page, "#generate-button")
-    await waitFor(page, "generated draft", async () =>
-      (await pageState(page)).draft.includes("替身草稿")
+    await waitFor(
+      page,
+      "generated draft ready",
+      "document.getElementById('draft-meta').innerText.includes('替身草稿') && document.getElementById('generate-loading').hidden && document.getElementById('preview-image').naturalWidth === 688"
     )
-    await waitFor(page, "generation spinner gone", async () => {
-      const current = await pageState(page)
-      return current.generatingHidden === true
-    })
     state = await pageState(page)
     assert.equal(stub.requests.length, 1, "model stub must receive exactly one request")
     assert.ok(stub.requests[0].path.startsWith("/v1/chat/completions"))
     assert.equal(state.chips.length, 2, "generated drafts must not enter the library")
-    assert.equal(state.previewWidth, 688, "generated draft preview must render medium PNG")
+    assertServerState(
+      await fetchServerState(server.url),
+      "generated draft (must leave persisted library and slots untouched)",
+      boundState.widgets,
+      boundState.slots
+    )
     await click(page, "#save-version-button")
-    await waitFor(page, "generated version saved", async () => {
-      const current = await pageState(page)
-      return current.chips.length === 3
-    })
+    await waitFor(
+      page,
+      "generated version saved",
+      "document.querySelectorAll('.version-chip').length === 3"
+    )
+    const generatedState = await fetchServerState(server.url)
+    assertServerState(
+      generatedState,
+      "generated version saved",
+      [
+        ["dusk", 1, "暮色"],
+        ["night-run", 1, "夜跑记录"],
+        ["smoke-generated", 1, "替身草稿"]
+      ],
+      [["home-1", "dusk", 1, "medium"]]
+    )
 
-    console.log(
-      "smoke: phase 4 — create slot, apply dusk, switch to night-run and compare snapshot"
-    )
-    await page.evaluate(
-      `[...document.querySelectorAll(".version-chip")]
-        .find((chip) => chip.getAttribute("aria-label") === "暮色 版本 1")
-        .click()`
-    )
-    await waitFor(page, "dusk v1 selected", async () =>
-      (await pageState(page)).draft.includes("暮色 | dusk | 版本 1")
-    )
-    await fill(page, "#slot-input", "home-1")
-    await click(page, "#create-slot-button")
-    await waitFor(page, "slot created", async () => (await pageState(page)).slotText !== null)
-    await click(page, "#apply-slot-button")
-    await waitFor(page, "slot apply notice", async () =>
-      (await pageState(page)).slotNotice.includes("槽位已保存，等待手机同步。也可点按小组件同步。")
+    console.log("smoke: phase 5 — standalone preview run against the bound slot")
+    await selectChip(page, "暮色 版本 1")
+    await waitFor(
+      page,
+      "dusk v1 reselected",
+      "document.getElementById('draft-meta').innerText.includes('版本 1') && document.getElementById('preview-image').naturalWidth === 688"
     )
     state = await pageState(page)
-    const duskPreviewPng = stripDataUrl(state.previewSrc)
+    const previewBefore = stripDataUrl(state.previewSrc)
+    await page.evaluate(`(() => {
+      const field = document.querySelector(".param-input")
+      field.value = "试画新标题"
+      field.dispatchEvent(new Event("input", { bubbles: true }))
+    })()`)
+    await click(page, "#preview-button")
+    await waitFor(
+      page,
+      "standalone preview rerendered",
+      `document.getElementById('preview-image').naturalWidth === 688 && document.getElementById('preview-image').src !== ${JSON.stringify(`data:image/png;base64,${previewBefore}`)}`
+    )
+    state = await pageState(page)
+    const previewAfter = stripDataUrl(state.previewSrc)
+    assert.notEqual(
+      previewAfter,
+      previewBefore,
+      "the standalone preview must reflect the edited parameter"
+    )
+    assertServerState(
+      await fetchServerState(server.url),
+      "standalone preview (must leave persisted library and slots untouched)",
+      generatedState.widgets,
+      generatedState.slots
+    )
 
-    await page.evaluate(
-      `[...document.querySelectorAll(".version-chip")]
-        .find((chip) => chip.getAttribute("aria-label") === "夜跑记录 版本 1")
-        .click()`
+    console.log("smoke: phase 6 — switch the bound slot and compare snapshot bytes")
+    await selectChip(page, "夜跑记录 版本 1")
+    await waitFor(
+      page,
+      "night-run reselected",
+      "document.getElementById('draft-meta').innerText.includes('夜跑记录') && document.getElementById('preview-image').naturalWidth === 688"
     )
-    await waitFor(page, "night-run selected", async () =>
-      (await pageState(page)).draft.includes("夜跑记录 | night-run | 版本 1")
-    )
-    const nightState = await pageState(page)
-    const nightPreviewPng = stripDataUrl(nightState.previewSrc)
-    assert.notEqual(nightPreviewPng, duskPreviewPng, "different widgets must render different PNGs")
+    state = await pageState(page)
+    const nightPreviewPng = stripDataUrl(state.previewSrc)
     await click(page, "#apply-slot-button")
-    await waitFor(page, "slot switched", async () =>
-      (await pageState(page)).slotText.includes("夜跑记录")
+    await waitFor(
+      page,
+      "slot switched",
+      "document.querySelector('.slot-item').innerText.includes('夜跑记录')"
     )
-
+    const switchedState = await fetchServerState(server.url)
+    assertServerState(
+      switchedState,
+      "slot switched to night-run",
+      [
+        ["dusk", 1, "暮色"],
+        ["night-run", 1, "夜跑记录"],
+        ["smoke-generated", 1, "替身草稿"]
+      ],
+      [["home-1", "night-run", 1, "medium"]]
+    )
     const snapshotPng = await fetchSnapshot(server.url, "home-1", "medium")
     assert.match(snapshotPng, /^iVBORw0KGgo/)
     assert.equal(
@@ -494,41 +669,46 @@ async function main() {
 
     await page.screenshot(path.join(screensDir, "desktop.png"))
 
-    console.log("smoke: phase 5 — refresh keeps library, slot and preview consistent")
+    console.log("smoke: phase 7 — refresh keeps page and server state consistent")
     const beforeRefresh = await pageState(page)
     await click(page, "#refresh-button")
-    await waitFor(page, "refresh settled", async () => {
-      const current = await pageState(page)
-      return current.loadingHidden === true && current.chips.length === 3
-    })
+    await waitFor(
+      page,
+      "refresh settled",
+      "document.getElementById('workspace-loading').hidden && document.querySelectorAll('.version-chip').length === 3"
+    )
     state = await pageState(page)
     assert.deepEqual(state.chips, beforeRefresh.chips)
     assert.equal(state.slotText, beforeRefresh.slotText)
     assert.equal(state.previewSrc, beforeRefresh.previewSrc)
     assert.equal(state.draft, beforeRefresh.draft)
+    assertServerState(
+      await fetchServerState(server.url),
+      "after refresh",
+      switchedState.widgets,
+      switchedState.slots
+    )
 
-    console.log("smoke: phase 6 — desktop and 320px layouts without horizontal overflow")
+    console.log("smoke: phase 8 — desktop and 320px layouts without horizontal overflow")
     assert.equal(state.overflow, 0, "desktop workspace must not overflow horizontally")
     await click(page, "#library-view-toggle")
     await waitFor(
       page,
-      "radial view open",
-      async () => (await pageState(page)).radialHidden === false
+      "desktop radial view open",
+      "!document.getElementById('radial-stage').hidden && document.querySelectorAll('.radial-card').length > 1"
     )
     const radialState = await pageState(page)
     assert.ok(radialState.radialCards > 1)
     assert.equal(radialState.overflow, 0, "desktop radial view must not overflow horizontally")
     await click(page, "#library-view-toggle")
-    await waitFor(page, "desktop radial view closed", async () => {
-      const current = await pageState(page)
-      return current.radialHidden === true
-    })
+    await waitFor(
+      page,
+      "desktop radial view closed",
+      "document.getElementById('radial-stage').hidden"
+    )
 
     await page.setViewport(320, 844)
-    await waitFor(page, "mobile layout applied", async () => {
-      const width = await page.evaluate("window.innerWidth")
-      return width === 320
-    })
+    await waitFor(page, "mobile layout applied", "window.innerWidth === 320")
     const mobileList = await pageState(page)
     assert.equal(mobileList.overflow, 0, "320px list view must not overflow horizontally")
     assert.ok(
@@ -539,16 +719,17 @@ async function main() {
     await page.screenshot(path.join(screensDir, "mobile-list.png"))
 
     await click(page, "#library-view-toggle")
-    await waitFor(page, "mobile radial view open", async () => {
-      const current = await pageState(page)
-      return current.radialHidden === false && current.radialCards > 1
-    })
+    await waitFor(
+      page,
+      "mobile radial view open",
+      "!document.getElementById('radial-stage').hidden && document.querySelectorAll('.radial-card').length > 1"
+    )
     const mobileRadial = await pageState(page)
     assert.equal(mobileRadial.overflow, 0, "320px radial view must not overflow horizontally")
     await page.screenshot(path.join(screensDir, "mobile-radial.png"))
 
     await click(page, "#library-view-toggle")
-    await waitFor(page, "back to list on mobile", async () => (await pageState(page)).radialHidden)
+    await waitFor(page, "back to list on mobile", "document.getElementById('radial-stage').hidden")
     assert.equal((await pageState(page)).overflow, 0)
     assert.equal(page.pageErrors.length, 0, "the walkthrough must not throw page errors")
 
@@ -565,7 +746,7 @@ async function main() {
         })
       }
       if (server) await server.close()
-      await closeHttpServer(stub.server)
+      if (stub) await closeHttpServer(stub.server)
       fs.rmSync(runDir, { recursive: true, force: true, maxBusyTries: 10 })
     } catch (error) {
       cleanupError = error

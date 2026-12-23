@@ -69,3 +69,41 @@ test("browser smoke checks desktop and 320px layouts and cleans everything up", 
   assert.match(script, /kill\(|rmSync/)
   assert.match(script, /finally/)
 })
+
+test("browser smoke waits on real readiness instead of sleep polling", () => {
+  const script = readRepoFile("../scripts/browser-smoke.mjs")
+  assert.doesNotMatch(script, /\bsleep\(/)
+  assert.doesNotMatch(script, /Atomics\.wait/)
+  assert.match(script, /DevTools listening on/)
+  assert.match(script, /addEventListener\("close"/)
+  assert.match(script, /commandTimeoutMs/)
+})
+
+test("browser smoke boots the stub and chromium inside the guarded scope", () => {
+  const script = readRepoFile("../scripts/browser-smoke.mjs")
+  const mainStart = script.indexOf("async function main()")
+  const tryStart = script.indexOf("try {", mainStart)
+  const stubStart = script.indexOf("= await startModelStub(", mainStart)
+  const launchStart = script.indexOf("= launchChromium(", mainStart)
+  assert.ok(tryStart > mainStart, "main must open its guarded scope")
+  assert.ok(stubStart > tryStart, "model stub must start inside try/finally")
+  assert.ok(launchStart > tryStart, "chromium launch must happen inside try/finally")
+})
+
+test("browser smoke compares the real server library and slots around draft actions", () => {
+  const script = readRepoFile("../scripts/browser-smoke.mjs")
+  assert.match(script, /\/api\/v1\/widgets/)
+  assert.match(script, /\/api\/v1\/slots/)
+  assert.match(script, /"#preview-button"/)
+  const slotCreate = script.indexOf('"#create-slot-button"')
+  const generate = script.indexOf('"#generate-button"')
+  const previewButton = script.indexOf('"#preview-button"')
+  assert.ok(
+    slotCreate > -1 && generate > slotCreate,
+    "slot binding must exist before the generate comparison"
+  )
+  assert.ok(
+    previewButton > slotCreate,
+    "the standalone preview run must happen against a bound slot"
+  )
+})
