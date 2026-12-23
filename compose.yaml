@@ -1,0 +1,17 @@
+services:
+  agent-widget:
+    build: .
+    restart: unless-stopped
+    ports:
+      - "${AGENT_WIDGET_BIND:-127.0.0.1}:${AGENT_WIDGET_PORT:-3000}:3000"
+    env_file:
+      - .env.local
+    environment:
+      HOST: 0.0.0.0
+      PORT: 3000
+      DATA_DIR: /data
+    volumes:
+      - agent-widget-data:/data
+
+volumes:
+  agent-widget-data:
