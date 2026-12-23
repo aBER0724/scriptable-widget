@@ -1,11 +1,12 @@
 import assert from "node:assert/strict"
 import { getViewportTransform } from "../../web/radial-layout.js"
 import {
-  RADIAL_DISPLAY_OPTIONS,
-  getInitialRadialScale,
-  getRadialViewportRect,
-  layoutVisibleRadialItems
+  bentoOptionsFor,
+  familyAspect,
+  getBentoViewportRect,
+  layoutVisibleBentoItems
 } from "../../web/radial-view.js"
+import { pickFamily } from "../../web/model.js"
 import { TEXT, IMAGE, flush, jsonResponse } from "./web-host.mjs"
 
 class FakeClassList {
@@ -219,15 +220,21 @@ const expectedWidgets = (entries) =>
 const expectedLayout = (entries, viewport = { width: 320, height: 340 }) => {
   const sorted = expectedWidgets(entries)
   const transform = getViewportTransform({
-    scale: getInitialRadialScale(viewport, RADIAL_DISPLAY_OPTIONS),
+    scale: 1,
     offsetX: viewport.width / 2,
     offsetY: viewport.height / 2
   })
-  const rect = getRadialViewportRect(viewport, transform)
-  return layoutVisibleRadialItems(
-    sorted.map((entry) => ({ id: `${entry.widget.id}@${entry.version}` })),
+  const rect = getBentoViewportRect(viewport, transform)
+  return layoutVisibleBentoItems(
+    sorted.map((entry) => ({
+      id: `${entry.widget.id}@${entry.version}`,
+      aspect: familyAspect(pickFamily(entry.widget, "medium"))
+    })),
     rect,
-    RADIAL_DISPLAY_OPTIONS
+    bentoOptionsFor(
+      viewport,
+      sorted.map((entry) => familyAspect(pickFamily(entry.widget, "medium")))
+    )
   )
 }
 

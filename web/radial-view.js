@@ -1,23 +1,43 @@
 import {
-  createRadialItem,
-  getRadialMetrics,
-  getRadialRingCapacity,
-  getRadialSlotAngle,
   getViewportTransform,
   inverseTransformPoint,
   normalizeRadialItems
 } from "./radial-layout.js"
 
-export const RADIAL_DISPLAY_OPTIONS = Object.freeze({
-  cardWidth: 258,
-  cardHeight: 120,
-  gap: 40,
-  centerScale: 1.15
+export const FAMILY_ASPECTS = Object.freeze({
+  small: 160 / 160,
+  medium: 344 / 160,
+  large: 344 / 360,
+  extraLarge: 1424 / 720,
+  extraLargePortrait: 360 / 712
 })
 
-const MIN_INITIAL_SCALE = 0.55
-const FIT_PADDING = 24
-const ANGLE_EPSILON = 1e-9
+const DEFAULT_ASPECT = FAMILY_ASPECTS.medium
+const MIN_ROW_HEIGHT = 40
+const MAX_ROW_HEIGHT = 108
+const CENTER_SCALE = 1.15
+const NEIGHBOUR_HINT = 44
+
+export function familyAspect(family) {
+  return FAMILY_ASPECTS[family] ?? DEFAULT_ASPECT
+}
+
+export function bentoOptionsFor(viewportSize, aspects = [], options = {}) {
+  const { width, height } = normalizeViewportSize(viewportSize)
+  const gap = options.gap === undefined ? 6 : options.gap
+  if (!isFiniteNumber(gap) || gap <= 0) {
+    throw new RangeError("gap must be a positive finite number")
+  }
+  const list = Array.isArray(aspects) && aspects.length > 0 ? aspects : [DEFAULT_ASPECT]
+  const centerAspect = isFiniteNumber(list[0]) && list[0] > 0 ? list[0] : DEFAULT_ASPECT
+  const availableWidth = width - 2 * (NEIGHBOUR_HINT + gap)
+  const widthBound = availableWidth / (CENTER_SCALE * centerAspect)
+  const heightBound = (height - 3 * gap) / 4
+  const rowHeight = Math.floor(
+    Math.min(MAX_ROW_HEIGHT, Math.max(MIN_ROW_HEIGHT, Math.min(widthBound, heightBound)))
+  )
+  return { gap, rowHeight, centerScale: CENTER_SCALE }
+}
 
 function isFiniteNumber(value) {
   return typeof value === "number" && Number.isFinite(value)
@@ -53,20 +73,34 @@ function normalizeCanvasRect(rect) {
   return rect
 }
 
-function normalizeDisplayOptions(options = RADIAL_DISPLAY_OPTIONS) {
-  const centerScale = options.centerScale === undefined ? 1.15 : options.centerScale
-  if (!isFiniteNumber(centerScale) || centerScale <= 0) {
-    throw new RangeError("centerScale must be a positive finite number")
+function normalizePlan(plan) {
+  if (plan === null || typeof plan !== "object" || Array.isArray(plan)) {
+    throw new RangeError("plan must be an object")
   }
-  return { metrics: getRadialMetrics(options), centerScale }
+  const gap = plan.gap === undefined ? 6 : plan.gap
+  const rowHeight = plan.rowHeight === undefined ? 108 : plan.rowHeight
+  const centerScale = plan.centerScale === undefined ? CENTER_SCALE : plan.centerScale
+  if (!isFiniteNumber(gap) || gap <= 0) {
+    throw new RangeError("plan gap must be a positive finite number")
+  }
+  if (!isFiniteNumber(rowHeight) || rowHeight <= 0) {
+    throw new RangeError("plan rowHeight must be a positive finite number")
+  }
+  if (!isFiniteNumber(centerScale) || centerScale <= 0) {
+    throw new RangeError("plan centerScale must be a positive finite number")
+  }
+  return { gap, rowHeight, centerScale }
 }
 
-function normalizeDegrees(degrees) {
-  const normalized = degrees % 360
-  return normalized < 0 ? normalized + 360 : normalized
+function normalizeAspectItems(items) {
+  const normalized = normalizeRadialItems(items)
+  return normalized.map((id, index) => {
+    const aspect = items[index].aspect
+    return { id, aspect: isFiniteNumber(aspect) && aspect > 0 ? aspect : DEFAULT_ASPECT }
+  })
 }
 
-export function getRadialViewportRect(viewportSize, viewportState = {}) {
+export function getBentoViewportRect(viewportSize, viewportState = {}) {
   const { width, height } = normalizeViewportSize(viewportSize)
   const transform = getViewportTransform(viewportState)
   const topLeft = inverseTransformPoint({ x: 0, y: 0 }, transform)
@@ -78,108 +112,99 @@ export function getRadialViewportRect(viewportSize, viewportState = {}) {
   }
 }
 
-export function getInitialRadialScale(viewportSize, options = RADIAL_DISPLAY_OPTIONS) {
-  const { width, height } = normalizeViewportSize(viewportSize)
-  const { metrics, centerScale } = normalizeDisplayOptions(options)
-  const baseRadius = Math.hypot(metrics.cardWidth / 2, metrics.cardHeight / 2)
-  const cardRadius = baseRadius * Math.max(1, centerScale)
-  const extent = metrics.ringStep + cardRadius
-  const fit = Math.min(width, height) / (2 * (extent + FIT_PADDING))
-  return Math.min(1, Math.max(MIN_INITIAL_SCALE, fit))
-}
+const MOD = (value, modulus) => ((value % modulus) + modulus) % modulus
 
-function rectangularArc(minX, minY, maxX, maxY) {
-  if (minX <= 0 && maxX >= 0 && minY <= 0 && maxY >= 0) {
-    return { start: 0, span: 360 }
-  }
-  const angles = [
-    [minX, minY],
-    [minX, maxY],
-    [maxX, minY],
-    [maxX, maxY]
-  ]
-    .map(([x, y]) => normalizeDegrees((Math.atan2(y, x) * 180) / Math.PI))
-    .sort((a, b) => a - b)
-  let largestGap = -Infinity
-  let gapIndex = 0
-  for (let index = 0; index < angles.length; index += 1) {
-    const next = index === angles.length - 1 ? angles[0] + 360 : angles[index + 1]
-    const gap = next - angles[index]
-    if (gap > largestGap) {
-      largestGap = gap
-      gapIndex = index
+export function layoutVisibleBentoItems(items, viewportRect, plan = {}) {
+  const entries = normalizeAspectItems(items)
+  const rect = normalizeCanvasRect(viewportRect)
+  const geometry = normalizePlan(plan)
+  if (entries.length === 0) return []
+  const { gap, rowHeight } = geometry
+  const count = entries.length
+  const step = rowHeight + gap
+  const rowHeightOf = (row) => (row === 0 ? rowHeight * geometry.centerScale : rowHeight)
+  const rowTops = new Map([[0, -rowHeightOf(0) / 2]])
+  const rowTop = (row) => {
+    if (rowTops.has(row)) return rowTops.get(row)
+    let known = 0
+    for (let r = 0; rowTops.has(r); r += 1) known = r
+    let top = rowTops.get(known)
+    if (row > known) {
+      for (let r = known + 1; r <= row; r += 1) {
+        top = top + rowHeightOf(r - 1) + gap
+        rowTops.set(r, top)
+      }
+    } else {
+      for (let r = known - 1; r >= row; r -= 1) {
+        top = top - gap - rowHeightOf(r)
+        rowTops.set(r, top)
+      }
     }
+    return rowTops.get(row)
   }
-  return {
-    start: angles[(gapIndex + 1) % angles.length],
-    span: 360 - largestGap
-  }
-}
 
-function candidateSlotIndices(ring, arc) {
-  const capacity = getRadialRingCapacity(ring)
-  if (arc.span >= 360 - ANGLE_EPSILON) {
-    const indices = []
-    for (let index = 0; index < capacity; index += 1) indices.push(index)
-    return indices
-  }
-  const offset = getRadialSlotAngle(ring, 0)
-  const slotAngle = 360 / capacity
-  const first = Math.floor(normalizeDegrees(arc.start - offset) / slotAngle)
-  const maxCount = Math.min(capacity, Math.ceil(arc.span / slotAngle) + 4)
-  const indices = new Set()
-  for (let step = -1; step <= maxCount; step += 1) {
-    const raw = first + step
-    const index = ((raw % capacity) + capacity) % capacity
-    const angle = normalizeDegrees(offset + index * slotAngle)
-    const delta = normalizeDegrees(angle - arc.start)
-    if (delta <= arc.span + ANGLE_EPSILON) indices.add(index)
-  }
-  return [...indices].sort((a, b) => a - b)
-}
-
-export function layoutVisibleRadialItems(items, viewport, options = RADIAL_DISPLAY_OPTIONS) {
-  const sourceIds = normalizeRadialItems(items)
-  const { metrics, centerScale } = normalizeDisplayOptions(options)
-  const rect = normalizeCanvasRect(viewport)
-  if (sourceIds.length === 0) return []
-
-  const baseRadius = Math.hypot(metrics.cardWidth / 2, metrics.cardHeight / 2)
-  const margin = baseRadius * Math.max(1, centerScale)
-  const minX = rect.x - margin
-  const maxX = rect.x + rect.width + margin
-  const minY = rect.y - margin
-  const maxY = rect.y + rect.height + margin
-  const minDx = minX > 0 ? minX : maxX < 0 ? -maxX : 0
-  const minDy = minY > 0 ? minY : maxY < 0 ? -maxY : 0
-  const minDistance = Math.hypot(minDx, minDy)
-  const maxDistance = Math.max(
-    Math.hypot(minX, minY),
-    Math.hypot(minX, maxY),
-    Math.hypot(maxX, minY),
-    Math.hypot(maxX, maxY)
-  )
-  const kMin = Math.max(1, Math.ceil(minDistance / metrics.ringStep - ANGLE_EPSILON))
-  const kMax = Math.floor(maxDistance / metrics.ringStep + ANGLE_EPSILON)
-  const arc = rectangularArc(minX, minY, maxX, maxY)
   const visible = []
+  const firstRow = Math.floor((rect.y - rowHeight) / step) - 1
+  const lastRow = Math.ceil((rect.y + rect.height) / step) + 1
 
-  if (minX <= 0 && maxX >= 0 && minY <= 0 && maxY >= 0) {
-    const center = createRadialItem(sourceIds, 0, 0, metrics)
-    visible.push({
-      ...center,
-      width: center.width * centerScale,
-      height: center.height * centerScale,
-      rotation: 0
-    })
-  }
+  const seenRows = new Set()
+  for (let row = firstRow; row <= lastRow; row += 1) {
+    if (seenRows.has(row)) continue
+    seenRows.add(row)
+    const rowH = rowHeightOf(row)
+    const widths = entries.map((entry) => rowH * entry.aspect)
+    const cycleWidth = widths.reduce((sum, width) => sum + width, 0) + count * gap
+    const originX = row === 0 ? -widths[0] / 2 : -cycleWidth / 2
+    const top = rowTop(row)
+    if (top + rowH <= rect.y || top >= rect.y + rect.height) continue
 
-  for (let ring = kMin; ring <= kMax; ring += 1) {
-    for (const index of candidateSlotIndices(ring, arc)) {
-      const item = createRadialItem(sourceIds, ring, index, metrics)
-      if (item.x < minX || item.x > maxX || item.y < minY || item.y > maxY) continue
-      visible.push({ ...item, rotation: 0 })
+    const widest = Math.max(...widths)
+    const firstColumn = columnForPrefix(rect.x - widest - originX, widths, gap) - 1
+    const lastColumn = columnForPrefix(rect.x + rect.width + widest - originX, widths, gap)
+
+    for (let column = firstColumn; column <= lastColumn; column += 1) {
+      const entryIndex = MOD(column, count)
+      const entry = entries[entryIndex]
+      const width = widths[entryIndex]
+      const left = originX + prefixWidth(column, widths, gap)
+      if (left + width <= rect.x || left >= rect.x + rect.width) continue
+      visible.push({
+        id: `b${row}:${column}:${entry.id}`,
+        sourceId: entry.id,
+        x: left + width / 2,
+        y: top + rowH / 2,
+        width,
+        height: rowH,
+        rotation: 0,
+        ring: row === 0 && column === 0 ? 0 : 1,
+        index: entryIndex
+      })
     }
   }
   return visible
+}
+
+function columnForPrefix(prefix, widths, gap) {
+  const count = widths.length
+  const cycleWidth = widths.reduce((sum, width) => sum + width, 0) + count * gap
+  const full = Math.floor(prefix / cycleWidth)
+  let column = full * count
+  let remainder = prefix - full * cycleWidth
+  for (let index = 0; index < count; index += 1) {
+    const step = widths[index] + gap
+    if (remainder < step) return column
+    remainder -= step
+    column += 1
+  }
+  return column
+}
+
+function prefixWidth(column, widths, gap) {
+  const count = widths.length
+  const cycleWidth = widths.reduce((sum, width) => sum + width, 0) + count * gap
+  const full = Math.floor(column / count)
+  const remainderIndex = column - full * count
+  let sum = full * cycleWidth
+  for (let index = 0; index < remainderIndex; index += 1) sum += widths[index] + gap
+  return sum
 }

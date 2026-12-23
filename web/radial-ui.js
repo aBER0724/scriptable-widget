@@ -1,4 +1,4 @@
-import { COPY } from "./model.js"
+import { COPY, pickFamily } from "./model.js"
 import {
   getViewportTransform,
   hitTestRadialItems,
@@ -6,10 +6,10 @@ import {
   transformPoint
 } from "./radial-layout.js"
 import {
-  RADIAL_DISPLAY_OPTIONS,
-  getInitialRadialScale,
-  getRadialViewportRect,
-  layoutVisibleRadialItems
+  bentoOptionsFor,
+  familyAspect,
+  getBentoViewportRect,
+  layoutVisibleBentoItems
 } from "./radial-view.js"
 
 const MIN_RADIAL_SCALE = 0.3
@@ -134,7 +134,16 @@ export function createRadialLibraryView({
     return { id: draft.widget.id, version: draft.saved.version }
   }
 
+  function applyCardGeometry(node, item) {
+    node.style.left = `${item.x}px`
+    node.style.top = `${item.y}px`
+    node.style.width = `${item.width}px`
+    node.style.height = `${item.height}px`
+    node.style.transform = "translate(-50%, -50%)"
+  }
+
   function updateCard(node, item, entry, value) {
+    applyCardGeometry(node, item)
     const parts = state.parts.get(node)
     const labelName = entry.widget.name.trim() ? entry.widget.name : entry.widget.id
     const label = `${labelName} ${COPY.version} ${entry.version}`
@@ -157,11 +166,7 @@ export function createRadialLibraryView({
     button.setAttribute("aria-pressed", "false")
     button.dataset.layoutId = item.id
     button.dataset.sourceId = item.sourceId
-    button.style.left = `${item.x}px`
-    button.style.top = `${item.y}px`
-    button.style.width = `${item.width}px`
-    button.style.height = `${item.height}px`
-    button.style.transform = "translate(-50%, -50%)"
+    applyCardGeometry(button, item)
 
     const img = document.createElement("img")
     img.className = "radial-card-image"
@@ -189,8 +194,24 @@ export function createRadialLibraryView({
 
   function syncVisibleCards(value) {
     if (!state.viewportReady) return
-    const rect = getRadialViewportRect(viewportSize(), state.viewportState)
-    const layout = layoutVisibleRadialItems(state.items, rect, RADIAL_DISPLAY_OPTIONS)
+    const size = viewportSize()
+    const sizeKey = `${size.width}x${size.height}`
+    if (state.viewportSizeKey !== sizeKey) {
+      state.viewportSizeKey = sizeKey
+      state.viewportState = {
+        scale: 1,
+        offsetX: size.width / 2,
+        offsetY: size.height / 2
+      }
+      world.style.transform = `translate(${size.width / 2}px, ${size.height / 2}px) scale(1)`
+      clearCards()
+    }
+    const plan = bentoOptionsFor(
+      size,
+      state.items.map((item) => item.aspect)
+    )
+    const rect = getBentoViewportRect(size, state.viewportState)
+    const layout = layoutVisibleBentoItems(state.items, rect, plan)
     state.layout = layout
     for (const item of layout) state.visitedItems.set(item.id, item)
     if (state.visitedItems.size > MAX_VISITED_ITEMS) {
@@ -225,7 +246,10 @@ export function createRadialLibraryView({
     if (signature === state.signature) return
     state.signature = signature
     state.entries = new Map(value.widgets.map((entry) => [entryKey(entry), entry]))
-    state.items = value.widgets.map((entry) => ({ id: entryKey(entry) }))
+    state.items = value.widgets.map((entry) => ({
+      id: entryKey(entry),
+      aspect: familyAspect(pickFamily(entry.widget, "medium"))
+    }))
     for (const sourceId of [...state.images.keys()]) {
       if (!state.entries.has(sourceId)) state.images.delete(sourceId)
     }
@@ -243,7 +267,7 @@ export function createRadialLibraryView({
   function resetViewport(value) {
     const size = viewportSize()
     state.viewportState = {
-      scale: getInitialRadialScale(size, RADIAL_DISPLAY_OPTIONS),
+      scale: 1,
       offsetX: size.width / 2,
       offsetY: size.height / 2
     }
@@ -273,6 +297,7 @@ export function createRadialLibraryView({
     world.replaceChildren()
     world.style.transform = ""
     state.viewportState = { scale: 1, offsetX: 0, offsetY: 0 }
+    state.viewportSizeKey = ""
     state.pointers.clear()
     state.drag = null
     state.pinch = null
@@ -576,6 +601,11 @@ export function createRadialLibraryView({
     setScaleAt(state.viewportState.scale * factor, anchor)
   }
 
+  if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+    window.addEventListener("resize", () => {
+      if (state.view === "radial" && state.viewportReady) resetViewport(getState())
+    })
+  }
   toggle.addEventListener("click", toggleView)
   viewport.addEventListener("pointerdown", handlePointerDown)
   viewport.addEventListener("pointermove", handlePointerMove)
