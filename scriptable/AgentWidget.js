@@ -27,7 +27,8 @@ const SLOT_PATTERN = /^[a-zA-Z0-9_-]{1,64}$/
 const FAMILY_SPECS = {
   small: { designWidth: 160, designHeight: 160, pixelWidth: 320, pixelHeight: 320 },
   medium: { designWidth: 344, designHeight: 160, pixelWidth: 688, pixelHeight: 320 },
-  large: { designWidth: 344, designHeight: 360, pixelWidth: 688, pixelHeight: 720 }
+  large: { designWidth: 344, designHeight: 360, pixelWidth: 688, pixelHeight: 720 },
+  extraLarge: { designWidth: 712, designHeight: 360, pixelWidth: 1424, pixelHeight: 720 }
 }
 
 class WidgetError extends Error {
@@ -553,6 +554,7 @@ function renderErrorState(widget, info, cached, slot, family, options) {
 async function presentPreview(widget, family) {
   if (family === "small") await widget.presentSmall()
   else if (family === "large") await widget.presentLarge()
+  else if (family === "extraLarge") await widget.presentExtraLarge()
   else await widget.presentMedium()
 }
 

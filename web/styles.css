@@ -413,6 +413,7 @@ button {
   display: flex;
   flex-direction: column;
   gap: 18px;
+  min-width: 0;
 }
 .slots-panel {
   display: flex;
@@ -618,4 +619,29 @@ textarea.input {
   min-width: 0;
   padding: 11px 0;
   border-top: 1px solid var(--line);
+}
+
+.canvas-wrap.family-extraLarge {
+  --canvas-w: 620px;
+  --canvas-ratio: 712 / 360;
+  --safe-x: 1.6854%;
+  --safe-y: 3.3333%;
+  --bleed-x: -0.5618%;
+  --bleed-y: -1.1111%;
+}
+@media (max-width: 320px) {
+  .editor-panel {
+    gap: 14px;
+  }
+  .preview-toolbar {
+    gap: 8px;
+  }
+  .segmented {
+    width: 100%;
+    overflow-x: auto;
+  }
+  .segment {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
 }

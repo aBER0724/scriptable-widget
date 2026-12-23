@@ -288,6 +288,49 @@ test("size switching respects available views and preview failures are specific"
   assert.equal(await studio.preview(), false)
   assert.equal(studio.getState().errors.preview, COPY.requestFailed)
 })
+
+test("extraLarge view selection, extraLarge-only fallback and save comparison", async () => {
+  const families = ["small", "medium", "large", "extraLarge"]
+  const fourViews = makeWidget("wide", { views: families, defaults: { title: "横向标题" } })
+  const extraLargeImage =
+    "iVBORw0KGgoAAAANSUhEUgAAAMgAAADICAIAAAAiOjGnAAAAFUlEQVR42m3AAADAAAsAIOsAAB6gU0oAAAAAElFTkSuQmCC"
+  const api = makeApi({
+    listWidgets: async () => [{ widget: fourViews, version: 1 }],
+    listSlots: async () => [],
+    preview: async (...[, , family]) => ({
+      image: family === "extraLarge" ? extraLargeImage : IMAGE
+    })
+  })
+  const studio = createStudio({ api })
+  await studio.connect("t")
+  assert.equal(studio.getState().family, "medium")
+  assert.equal(await studio.setFamily("extraLarge"), true)
+  assert.equal(studio.getState().family, "extraLarge")
+  assert.equal(api.calls.preview.at(-1)[2], "extraLarge")
+  assert.equal(await studio.preview(), true)
+  assert.equal(studio.getState().preview.image, extraLargeImage)
+  const wideOnly = makeWidget("wide-only", { views: ["extraLarge"] })
+  const wideApi = makeApi({
+    listWidgets: async () => [{ widget: wideOnly, version: 1 }],
+    listSlots: async () => [],
+    preview: async () => ({ image: extraLargeImage })
+  })
+  const wideStudio = createStudio({ api: wideApi })
+  await wideStudio.connect("t")
+  assert.equal(wideStudio.getState().family, "extraLarge")
+  assert.equal(await wideStudio.setFamily("medium"), false)
+  assert.equal(wideStudio.getState().family, "extraLarge")
+  const legacy = makeWidget("legacy", { views: ["small", "medium", "large"] })
+  const legacyApi = makeApi({
+    listWidgets: async () => [{ widget: legacy, version: 1 }],
+    listSlots: async () => [],
+    preview: async () => ({ image: IMAGE })
+  })
+  const legacyStudio = createStudio({ api: legacyApi })
+  await legacyStudio.connect("t")
+  assert.equal(await legacyStudio.setFamily("extraLarge"), false)
+  assert.equal(legacyStudio.getState().family, "medium")
+})
 test("agent generation produces an editable local draft and never publishes automatically", async () => {
   const generatedWidget = makeWidget("sunset-card", {
     name: "日落卡片",

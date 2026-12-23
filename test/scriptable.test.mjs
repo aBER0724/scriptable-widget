@@ -441,7 +441,7 @@ if (isDirectRun) {
 
     result = await host.run({
       runsInWidget: true,
-      widgetFamily: "extraLarge",
+      widgetFamily: "extraLargePortrait",
       widgetParameter: "slot-a"
     })
     assert.ok(collectTexts(result.widget).includes(COPY.familyMismatch))
@@ -455,6 +455,85 @@ if (isDirectRun) {
     assert.ok(collectTexts(result.widget).includes(COPY.missingSlot))
     assert.equal(result.preview.family, "medium")
     assert.equal(result.requests.length, 0)
+  })
+
+  test("extraLarge widget family renders 1424x720 snapshot and app preview calls presentExtraLarge", async () => {
+    const png = makePngForFamily("extraLarge", "#304050")
+    const host = configuredHost("device-token-1", "https://work.example")
+    host.requestHandler = async (request) => {
+      assert.equal(
+        request.url,
+        "https://work.example/api/v1/slots/wide-slot/snapshot?family=extraLarge"
+      )
+      return snapshotResponse(
+        makeSnapshot({ slotId: "wide-slot", revision: 1, family: "extraLarge", image: png })
+      )
+    }
+    const widgetRun = await host.run({
+      runsInWidget: true,
+      widgetFamily: "extraLarge",
+      widgetParameter: "wide-slot"
+    })
+    const buffer = renderedImageBuffer(widgetRun.widget)
+    assert.ok(buffer, "extraLarge widget should render the snapshot")
+    assert.equal(buffer.readUInt32BE(16), 1424)
+    assert.equal(buffer.readUInt32BE(20), 720)
+    assert.equal(collectTexts(widgetRun.widget).length, 0)
+
+    const appHost = configuredHost("device-token-1", "https://work.example")
+    appHost.requestHandler = async () =>
+      snapshotResponse(
+        makeSnapshot({ slotId: "wide-slot", revision: 1, family: "extraLarge", image: png })
+      )
+    const appRun = await appHost.run({
+      runsInWidget: false,
+      queryParameters: { slot: "wide-slot", family: "extraLarge" }
+    })
+    assert.equal(appRun.preview.family, "extraLarge")
+    assert.deepEqual(collectImages(appRun.widget)[0].image.buffer, Buffer.from(png, "base64"))
+  })
+
+  test("extraLarge and medium snapshots for different slots never share cache entries", async () => {
+    const widePng = makePngForFamily("extraLarge", "#102030")
+    const mediumPng = makePngForFamily("medium", "#405060")
+    const host = configuredHost("device-token-1", "https://work.example")
+    host.requestHandler = async (request) => {
+      const url = new URL(request.url)
+      const slot = url.pathname.split("/").at(-2)
+      const family = url.searchParams.get("family")
+      if (slot === "wide-slot")
+        return snapshotResponse(
+          makeSnapshot({ slotId: "wide-slot", revision: 1, family, image: widePng })
+        )
+      return snapshotResponse(
+        makeSnapshot({ slotId: "home-slot", revision: 1, family, image: mediumPng })
+      )
+    }
+    const wideRun = await host.run({
+      runsInWidget: true,
+      widgetFamily: "extraLarge",
+      widgetParameter: "wide-slot"
+    })
+    assert.equal(renderedImageBuffer(wideRun.widget).readUInt32BE(16), 1424)
+    const mediumRun = await host.run({
+      runsInWidget: true,
+      widgetFamily: "medium",
+      widgetParameter: "home-slot"
+    })
+    const mediumBuffer = renderedImageBuffer(mediumRun.widget)
+    assert.equal(mediumBuffer.readUInt32BE(16), 688)
+    assert.equal(
+      mediumBuffer.equals(widePng === undefined ? widePng : Buffer.from(widePng, "base64")),
+      false
+    )
+    const entries = host.cacheEntries().filter((entry) => entry.parsed)
+    const wideEntries = entries.filter((entry) => entry.parsed.family === "extraLarge")
+    const mediumEntries = entries.filter((entry) => entry.parsed.family === "medium")
+    assert.equal(wideEntries.length, 1)
+    assert.equal(wideEntries[0].parsed.slotId, "wide-slot")
+    assert.equal(mediumEntries.length, 1)
+    assert.equal(mediumEntries[0].parsed.slotId, "home-slot")
+    assert.notEqual(wideEntries[0].path, mediumEntries[0].path)
   })
 
   test("out-of-order concurrent sync never lets an older revision overwrite newer cache", async () => {
