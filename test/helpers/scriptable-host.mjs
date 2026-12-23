@@ -21,13 +21,15 @@ const COPY = {
   invalidSnapshot: "快照无效，请重新同步。",
   notConfigured: "请先在 Scriptable 中运行脚本，连接工作台。",
   familyMismatch: "尺寸不符，请在工作台将槽位尺寸改为小组件的尺寸。",
-  authFailed: "令牌无效或权限不足，请核对令牌。"
+  authFailed: "令牌无效或权限不足，请核对令牌。",
+  portraitUnsupported: "当前 Scriptable 版本不支持特大号竖屏，请升级到 iOS/iPadOS 27+ 的最新版本。"
 }
 
 const FAMILY_PIXELS = {
   small: [320, 320],
   medium: [688, 320],
   large: [688, 720],
+  extraLargePortrait: [720, 1424],
   extraLarge: [1424, 720]
 }
 
@@ -141,6 +143,7 @@ function createScriptableHost(options = {}) {
     disableInteractive: Boolean(options.disableInteractive),
     disableSetAction: Boolean(options.disableSetAction),
     disableRefreshButton: Boolean(options.disableRefreshButton),
+    disablePortraitPreview: Boolean(options.disablePortraitPreview),
     failWrites: options.failWrites || null,
     queueAlert(response) {
       alertResponses.push(response)
@@ -460,6 +463,9 @@ function createScriptableHost(options = {}) {
       if (host.disableInteractive || host.disableRefreshButton) {
         this.addRefreshButton = undefined
       }
+      if (host.disablePortraitPreview && this.kind === "listWidget") {
+        this.presentExtraLargePortrait = undefined
+      }
     }
     addStack() {
       const stack = new MockWidgetStack()
@@ -538,6 +544,9 @@ function createScriptableHost(options = {}) {
     }
     async presentExtraLarge() {
       this.showPreview("extraLarge")
+    }
+    async presentExtraLargePortrait() {
+      this.showPreview("extraLargePortrait")
     }
   }
 

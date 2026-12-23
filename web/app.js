@@ -219,7 +219,8 @@ function renderSlots(state) {
       const versionPart = document.createElement("span")
       versionPart.textContent = `${COPY.version} ${slot.version}`
       const familyPart = document.createElement("span")
-      familyPart.textContent = FAMILY_LABELS[slot.family]
+      familyPart.textContent =
+        FAMILY_LABELS[slot.family] + (slot.family === "extraLarge" ? "横向" : "")
       metaElement.append(namePart, versionPart, familyPart)
       button.append(idElement, metaElement)
       button.addEventListener("click", () => {

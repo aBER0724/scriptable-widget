@@ -3,11 +3,12 @@ import { createRadialPreviewLoader } from "./radial-preview-loader.js"
 
 export { ApiError }
 
-export const FAMILIES = ["small", "medium", "large", "extraLarge"]
+export const FAMILIES = ["small", "medium", "large", "extraLargePortrait", "extraLarge"]
 export const FAMILY_LABELS = Object.freeze({
   small: "小号",
   medium: "中号",
   large: "大号",
+  extraLargePortrait: "特大号",
   extraLarge: "特大号"
 })
 export const ID_PATTERN = /^[a-zA-Z0-9_-]{1,64}$/
@@ -70,6 +71,7 @@ export function pickFamily(widget, preferred) {
   const available = availableFamilies(widget)
   if (preferred && available.includes(preferred)) return preferred
   if (available.includes("medium")) return "medium"
+  if (available.includes("extraLargePortrait")) return "extraLargePortrait"
   if (available.includes("extraLarge")) return "extraLarge"
   return available[0] ?? null
 }

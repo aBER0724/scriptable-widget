@@ -441,7 +441,7 @@ if (isDirectRun) {
 
     result = await host.run({
       runsInWidget: true,
-      widgetFamily: "extraLargePortrait",
+      widgetFamily: "extraLargePortrait2",
       widgetParameter: "slot-a"
     })
     assert.ok(collectTexts(result.widget).includes(COPY.familyMismatch))

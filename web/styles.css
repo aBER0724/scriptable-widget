@@ -629,6 +629,29 @@ textarea.input {
   --bleed-x: -0.5618%;
   --bleed-y: -1.1111%;
 }
+.canvas-wrap.family-extraLargePortrait {
+  --canvas-w: min(100%, 300px);
+  --canvas-ratio: 360 / 712;
+  --safe-x: 3.3333%;
+  --safe-y: 1.6854%;
+  --bleed-x: -1.1111%;
+  --bleed-y: -0.5618%;
+}
+.segment[data-family="extraLarge"]::after {
+  content: "横向";
+  margin-left: 2px;
+  font-weight: 400;
+  opacity: 0.75;
+}
+@media (max-width: 320px) {
+  .segment[data-family="extraLarge"]::after {
+    content: "";
+    margin-left: 0;
+  }
+  .segment[data-family="extraLarge"] {
+    min-width: 0;
+  }
+}
 @media (max-width: 320px) {
   .editor-panel {
     gap: 14px;
