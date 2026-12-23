@@ -27,6 +27,7 @@ test("writer copy is used verbatim and complete", () => {
   assert.equal(FAMILY_LABELS.small, "小号")
   assert.equal(FAMILY_LABELS.medium, "中号")
   assert.equal(FAMILY_LABELS.large, "大号")
+  assert.equal(FAMILY_LABELS.extraLarge, "特大号")
   const htmlText = [...TEXT.html.matchAll(/>([^<>]+)</g)]
     .map((match) => match[1].trim())
     .filter(Boolean)
@@ -39,6 +40,8 @@ test("web shell uses root-relative assets, semantic controls and safe rendering 
   assert.match(TEXT.html, /<html lang="zh-CN">/)
   assert.match(TEXT.html, /<title>Agent Widget<\/title>/)
   assert.match(TEXT.html, /<meta name="viewport"/)
+  assert.match(TEXT.html, /data-family="extraLarge"/)
+  assert.match(TEXT.html, /特大号/)
   assert.match(TEXT.html, /<link rel="stylesheet" href="\/styles\.css" \/>/)
   assert.match(TEXT.html, /<script type="module" src="\/app\.js"><\/script>/)
   assert.doesNotMatch(TEXT.html, /href="\.\/|src="\.\//)
@@ -79,6 +82,8 @@ test("stylesheet keeps responsive, focus, motion and theme safeguards", () => {
   assert.match(TEXT.css, /\.canvas-wrap\.family-small/)
   assert.match(TEXT.css, /\.canvas-wrap\.family-medium/)
   assert.match(TEXT.css, /\.canvas-wrap\.family-large/)
+  assert.match(TEXT.css, /\.canvas-wrap\.family-extraLarge/)
+  assert.match(TEXT.css, /712 \/ 360/)
 })
 test("widget parsing validates the v1 package and never executes SVG", () => {
   const fourViews = makeWidget("card-1", { views: ["small", "medium", "large", "extraLarge"] })

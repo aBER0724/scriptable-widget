@@ -27,7 +27,8 @@ const COPY = {
 const FAMILY_PIXELS = {
   small: [320, 320],
   medium: [688, 320],
-  large: [688, 720]
+  large: [688, 720],
+  extraLarge: [1424, 720]
 }
 
 function makePngBase64(width, height, color = "#ff0000") {
@@ -534,6 +535,9 @@ function createScriptableHost(options = {}) {
     }
     async presentLarge() {
       this.showPreview("large")
+    }
+    async presentExtraLarge() {
+      this.showPreview("extraLarge")
     }
   }
 
