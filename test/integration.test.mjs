@@ -104,7 +104,7 @@ test("empty library to two-slot sync and offline cache through real HTTP and Scr
 
   assert.equal(await adminStudio.selectEntry("dusk", 1), true)
   assert.equal(adminStudio.getState().family, "medium")
-  assert.equal(await adminStudio.setParam("title", "黄昏时刻"), true)
+  assert.equal(await adminStudio.setParam("title", "DUSK 42 黄昏"), true)
   assert.equal(await adminStudio.preview(), true)
   let state = adminStudio.getState()
   assert.equal(state.preview.status, "ready")
@@ -118,7 +118,7 @@ test("empty library to two-slot sync and offline cache through real HTTP and Scr
         Authorization: `Bearer ${tokens.admin}`,
         "Content-Type": "application/json"
       },
-      body: JSON.stringify({ widget: DUSK, family: "medium", params: { title: "黄昏时刻" } })
+      body: JSON.stringify({ widget: DUSK, family: "medium", params: { title: "DUSK 42 黄昏" } })
     })
   ).json()
   assert.equal(mediumSnapshot.image, previewImage)
@@ -190,6 +190,7 @@ test("empty library to two-slot sync and offline cache through real HTTP and Scr
   state = adminStudio.getState()
   const homeSlotAfterSwitch = state.slots.find((slot) => slot.id === "home-1")
   assert.equal(homeSlotAfterSwitch.revision, 2)
+  assert.deepEqual(homeSlotAfterSwitch.params, DUSK.defaults)
 
   const deviceSnapshot = await (
     await fetch(`${baseUrl}/api/v1/slots/home-1/snapshot?family=medium`, {
@@ -204,6 +205,17 @@ test("empty library to two-slot sync and offline cache through real HTTP and Scr
   assert.equal(switchedBuffer.readUInt32BE(16), 688)
   assert.equal(switchedBuffer.readUInt32BE(20), 320)
   assert.equal(switchedBuffer.equals(previewBuffer), false)
+  const duskDefaultReference = await (
+    await fetch(`${baseUrl}/api/v1/preview`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${tokens.admin}`,
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify({ widget: DUSK, family: "medium", params: {} })
+    })
+  ).json()
+  assert.equal(switchedBuffer.equals(pngBuffer(duskDefaultReference.image)), true)
 
   const workSnapshot = await (
     await fetch(`${baseUrl}/api/v1/slots/work-1/snapshot?family=large`, {
