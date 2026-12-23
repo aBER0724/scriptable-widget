@@ -4,15 +4,39 @@ import {
   normalizeRadialItems
 } from "./radial-layout.js"
 
-export const BENTO_OPTIONS = Object.freeze({
-  smallWidth: 232,
-  smallHeight: 108,
-  gap: 6
+export const FAMILY_ASPECTS = Object.freeze({
+  small: 160 / 160,
+  medium: 344 / 160,
+  large: 344 / 360,
+  extraLarge: 1424 / 720
 })
 
-const MACRO_COLUMNS = 3
-const MACRO_ROWS = 2
-const SLOTS_PER_PERIOD = 3
+const DEFAULT_ASPECT = FAMILY_ASPECTS.medium
+const MIN_ROW_HEIGHT = 40
+const MAX_ROW_HEIGHT = 108
+const CENTER_SCALE = 1.15
+const NEIGHBOUR_HINT = 44
+
+export function familyAspect(family) {
+  return FAMILY_ASPECTS[family] ?? DEFAULT_ASPECT
+}
+
+export function bentoOptionsFor(viewportSize, aspects = [], options = {}) {
+  const { width, height } = normalizeViewportSize(viewportSize)
+  const gap = options.gap === undefined ? 6 : options.gap
+  if (!isFiniteNumber(gap) || gap <= 0) {
+    throw new RangeError("gap must be a positive finite number")
+  }
+  const list = Array.isArray(aspects) && aspects.length > 0 ? aspects : [DEFAULT_ASPECT]
+  const centerAspect = isFiniteNumber(list[0]) && list[0] > 0 ? list[0] : DEFAULT_ASPECT
+  const availableWidth = width - 2 * (NEIGHBOUR_HINT + gap)
+  const widthBound = availableWidth / (CENTER_SCALE * centerAspect)
+  const heightBound = (height - 3 * gap) / 4
+  const rowHeight = Math.floor(
+    Math.min(MAX_ROW_HEIGHT, Math.max(MIN_ROW_HEIGHT, Math.min(widthBound, heightBound)))
+  )
+  return { gap, rowHeight, centerScale: CENTER_SCALE }
+}
 
 function isFiniteNumber(value) {
   return typeof value === "number" && Number.isFinite(value)
@@ -48,49 +72,31 @@ function normalizeCanvasRect(rect) {
   return rect
 }
 
-function bentoGeometry(options = BENTO_OPTIONS) {
-  if (options === null || typeof options !== "object" || Array.isArray(options)) {
-    throw new RangeError("options must be an object")
+function normalizePlan(plan) {
+  if (plan === null || typeof plan !== "object" || Array.isArray(plan)) {
+    throw new RangeError("plan must be an object")
   }
-  const gap = options.gap === undefined ? BENTO_OPTIONS.gap : options.gap
-  const smallWidth =
-    options.smallWidth === undefined ? BENTO_OPTIONS.smallWidth : options.smallWidth
-  const smallHeight =
-    options.smallHeight === undefined ? BENTO_OPTIONS.smallHeight : options.smallHeight
-  if (!isFiniteNumber(smallWidth) || smallWidth <= 0) {
-    throw new RangeError("smallWidth must be a positive finite number")
-  }
-  if (!isFiniteNumber(smallHeight) || smallHeight <= 0) {
-    throw new RangeError("smallHeight must be a positive finite number")
-  }
+  const gap = plan.gap === undefined ? 6 : plan.gap
+  const rowHeight = plan.rowHeight === undefined ? 108 : plan.rowHeight
+  const centerScale = plan.centerScale === undefined ? CENTER_SCALE : plan.centerScale
   if (!isFiniteNumber(gap) || gap <= 0) {
-    throw new RangeError("gap must be a positive finite number")
+    throw new RangeError("plan gap must be a positive finite number")
   }
-  const macroColumn = smallWidth + gap
-  const macroRow = smallHeight + gap
-  const bigWidth = 2 * macroColumn - gap
-  const bigHeight = 2 * macroRow - gap
-  if (!Number.isFinite(bigWidth) || !Number.isFinite(bigHeight)) {
-    throw new RangeError("card dimensions produce non-finite bento geometry")
+  if (!isFiniteNumber(rowHeight) || rowHeight <= 0) {
+    throw new RangeError("plan rowHeight must be a positive finite number")
   }
-  const periodWidth = MACRO_COLUMNS * macroColumn
-  const periodHeight = MACRO_ROWS * macroRow
-  return {
-    smallWidth,
-    smallHeight,
-    gap,
-    bigWidth,
-    bigHeight,
-    macroColumn,
-    macroRow,
-    periodWidth,
-    periodHeight,
-    bigOffsetX: -bigWidth / 2,
-    bigOffsetY: -bigHeight / 2,
-    smallOffsetX: -bigWidth / 2 + 2 * macroColumn,
-    smallOffsetYTop: -bigHeight / 2,
-    smallOffsetYBottom: -bigHeight / 2 + macroRow
+  if (!isFiniteNumber(centerScale) || centerScale <= 0) {
+    throw new RangeError("plan centerScale must be a positive finite number")
   }
+  return { gap, rowHeight, centerScale }
+}
+
+function normalizeAspectItems(items) {
+  const normalized = normalizeRadialItems(items)
+  return normalized.map((id, index) => {
+    const aspect = items[index].aspect
+    return { id, aspect: isFiniteNumber(aspect) && aspect > 0 ? aspect : DEFAULT_ASPECT }
+  })
 }
 
 export function getBentoViewportRect(viewportSize, viewportState = {}) {
@@ -105,94 +111,99 @@ export function getBentoViewportRect(viewportSize, viewportState = {}) {
   }
 }
 
-function shellIndex(py, px, k) {
-  if (py === -k) return px + k
-  if (py === k) return 4 * k + (px + k)
-  if (px === k) return 2 * k + 1 + (py + k - 1)
-  return 6 * k + 1 + (k - 1 - py)
-}
+const MOD = (value, modulus) => ((value % modulus) + modulus) % modulus
 
-function slotsBeforeShell(k) {
-  return k === 0 ? 0 : 3 * (1 + 4 * (k - 1) * k)
-}
-
-function slotOrdinal(py, px, slot) {
-  const k = Math.max(Math.abs(py), Math.abs(px))
-  return slotsBeforeShell(k) + shellIndex(py, px, k) * SLOTS_PER_PERIOD + slot
-}
-
-function visiblePeriodRange(origin, extent, periodSize, slotOffset, cardExtent) {
-  const first = Math.ceil((origin - cardExtent - slotOffset) / periodSize)
-  const last = Math.floor((origin + extent - slotOffset) / periodSize)
-  return [first, last]
-}
-
-export function layoutVisibleBentoItems(items, viewport, options = BENTO_OPTIONS) {
-  const sourceIds = normalizeRadialItems(items)
-  const rect = normalizeCanvasRect(viewport)
-  const geometry = bentoGeometry(options)
-  if (sourceIds.length === 0) return []
+export function layoutVisibleBentoItems(items, viewportRect, plan = {}) {
+  const entries = normalizeAspectItems(items)
+  const rect = normalizeCanvasRect(viewportRect)
+  const geometry = normalizePlan(plan)
+  if (entries.length === 0) return []
+  const { gap, rowHeight } = geometry
+  const count = entries.length
+  const step = rowHeight + gap
+  const rowHeightOf = (row) => (row === 0 ? rowHeight * geometry.centerScale : rowHeight)
+  const rowTops = new Map([[0, -rowHeightOf(0) / 2]])
+  const rowTop = (row) => {
+    if (rowTops.has(row)) return rowTops.get(row)
+    let known = 0
+    for (let r = 0; rowTops.has(r); r += 1) known = r
+    let top = rowTops.get(known)
+    if (row > known) {
+      for (let r = known + 1; r <= row; r += 1) {
+        top = top + rowHeightOf(r - 1) + gap
+        rowTops.set(r, top)
+      }
+    } else {
+      for (let r = known - 1; r >= row; r -= 1) {
+        top = top - gap - rowHeightOf(r)
+        rowTops.set(r, top)
+      }
+    }
+    return rowTops.get(row)
+  }
 
   const visible = []
-  const periods = [
-    {
-      slot: 0,
-      offsetX: geometry.bigOffsetX,
-      offsetY: geometry.bigOffsetY,
-      width: geometry.bigWidth,
-      height: geometry.bigHeight
-    },
-    {
-      slot: 1,
-      offsetX: geometry.smallOffsetX,
-      offsetY: geometry.smallOffsetYTop,
-      width: geometry.smallWidth,
-      height: geometry.smallHeight
-    },
-    {
-      slot: 2,
-      offsetX: geometry.smallOffsetX,
-      offsetY: geometry.smallOffsetYBottom,
-      width: geometry.smallWidth,
-      height: geometry.smallHeight
-    }
-  ]
+  const firstRow = Math.floor((rect.y - rowHeight) / step) - 1
+  const lastRow = Math.ceil((rect.y + rect.height) / step) + 1
 
-  for (const period of periods) {
-    const [pxMin, pxMax] = visiblePeriodRange(
-      rect.x,
-      rect.width,
-      geometry.periodWidth,
-      period.offsetX,
-      period.width
-    )
-    const [pyMin, pyMax] = visiblePeriodRange(
-      rect.y,
-      rect.height,
-      geometry.periodHeight,
-      period.offsetY,
-      period.height
-    )
-    for (let py = pyMin; py <= pyMax; py += 1) {
-      for (let px = pxMin; px <= pxMax; px += 1) {
-        const k = Math.max(Math.abs(py), Math.abs(px))
-        const ordinal = slotOrdinal(py, px, period.slot)
-        const sourceId = sourceIds[ordinal % sourceIds.length]
-        const x = px * geometry.periodWidth + period.offsetX + period.width / 2
-        const y = py * geometry.periodHeight + period.offsetY + period.height / 2
-        visible.push({
-          id: `b${py}:${px}:${period.slot}:${sourceId}`,
-          sourceId,
-          x,
-          y,
-          width: period.width,
-          height: period.height,
-          rotation: 0,
-          ring: k,
-          index: ordinal % sourceIds.length
-        })
-      }
+  const seenRows = new Set()
+  for (let row = firstRow; row <= lastRow; row += 1) {
+    if (seenRows.has(row)) continue
+    seenRows.add(row)
+    const rowH = rowHeightOf(row)
+    const widths = entries.map((entry) => rowH * entry.aspect)
+    const cycleWidth = widths.reduce((sum, width) => sum + width, 0) + count * gap
+    const originX = row === 0 ? -widths[0] / 2 : -cycleWidth / 2
+    const top = rowTop(row)
+    if (top + rowH <= rect.y || top >= rect.y + rect.height) continue
+
+    const widest = Math.max(...widths)
+    const firstColumn = columnForPrefix(rect.x - widest - originX, widths, gap) - 1
+    const lastColumn = columnForPrefix(rect.x + rect.width + widest - originX, widths, gap)
+
+    for (let column = firstColumn; column <= lastColumn; column += 1) {
+      const entryIndex = MOD(column, count)
+      const entry = entries[entryIndex]
+      const width = widths[entryIndex]
+      const left = originX + prefixWidth(column, widths, gap)
+      if (left + width <= rect.x || left >= rect.x + rect.width) continue
+      visible.push({
+        id: `b${row}:${column}:${entry.id}`,
+        sourceId: entry.id,
+        x: left + width / 2,
+        y: top + rowH / 2,
+        width,
+        height: rowH,
+        rotation: 0,
+        ring: row === 0 && column === 0 ? 0 : 1,
+        index: entryIndex
+      })
     }
   }
   return visible
+}
+
+function columnForPrefix(prefix, widths, gap) {
+  const count = widths.length
+  const cycleWidth = widths.reduce((sum, width) => sum + width, 0) + count * gap
+  const full = Math.floor(prefix / cycleWidth)
+  let column = full * count
+  let remainder = prefix - full * cycleWidth
+  for (let index = 0; index < count; index += 1) {
+    const step = widths[index] + gap
+    if (remainder < step) return column
+    remainder -= step
+    column += 1
+  }
+  return column
+}
+
+function prefixWidth(column, widths, gap) {
+  const count = widths.length
+  const cycleWidth = widths.reduce((sum, width) => sum + width, 0) + count * gap
+  const full = Math.floor(column / count)
+  const remainderIndex = column - full * count
+  let sum = full * cycleWidth
+  for (let index = 0; index < remainderIndex; index += 1) sum += widths[index] + gap
+  return sum
 }

@@ -55,17 +55,17 @@ hitTestRadialItems(point, laidOut) // 画布坐标命中测试，返回实例或
 
 ## Bento 显示布局（web/radial-view.js）
 
-工作台的径向作品库不再按外接圆排布（外接圆即使间距为 0 也会留下大块空洞），而是使用确定性的紧凑 Bento 拼排：
+工作台的径向作品库不再按外接圆排布（外接圆即使间距为 0 也会留下大块空洞），而是使用确定性的紧凑 Bento 拼排：按行等高的多行条带，每个单元的宽度随该行作品预览的真实宽高比变化，向四方无限平铺。
 
-- 基准卡片 `232×108`（与 medium 预览 344:160 的横向画幅一致），卡片间距 `gap = 6`；大卡占两个宏格列与两个宏格行，尺寸 `470×222`。
-- 平铺周期为 `3×2` 个宏格：每周期含 1 张大卡与右侧一列 2 张小卡，共 3 个槽位；周期尺寸 `714×228`。周期沿两个方向无限平铺，相邻卡片的边缘间距恒等于 `gap`，中心周围没有大块空洞，卡片互不重叠。
-- 中心焦点固定为 `items[0]`，位于原点的大卡槽位；中心突出的就是当前列表的第一件作品。
-- 槽位到作品的映射按「距离壳层」枚举：先按切比雪夫距离 `k = max(|py|, |px|)` 从 0 起向外，同一壳层内按行优先顺序；槽位序号 `ordinal = 3·(1 + 4(k−1)k) + shellIndex·3 + slot`（`k = 0` 时为 `slot`），作品取 `items[ordinal mod items.length]`。同一输入得到完全相同的排布；向四方拖动远离后回到原点，每个槽位的作品不变。
-- 可见性计算 `layoutVisibleBentoItems(items, viewportRect, options)` 只枚举与视口矩形相交的周期，输出数量有界（约为视口面积除以宏格面积再加常数），所有卡片直立（`rotation = 0`）且 id 稳定为 `b<py>:<px>:<slot>:<sourceId>`。
-- 卡片以中心点 `(x, y)` 加 `width/height` 输出；预览图通过 `object-fit: contain` 适配槽位，不拉伸、不裁切关键内容。
-- 工作台默认缩放为 1，此时相邻实图边缘间距即 `gap = 6` CSS px（目标 4–8）；缩放只改变视口，不改布局。
+- 每行等高：标准行行高默认 `108`（按视口自适应，见下），行内每张卡片的宽度 = 行高 × 该作品实际预览 family 的宽高比；预览图 `object-fit: contain` 恰好填满卡片，不拉伸、不裁切、无空白条带。family 由与 `pickFamily(widget, "medium")` 一致的规则决定（small 1:1、medium 2.148、large 0.956、extraLarge 1.978）。
+- 行与行上下堆叠，行距 `gap = 6`；同一行内相邻卡片间距也是 `6`。相邻可见实图的边缘间距在默认缩放下即为 6 CSS px（目标 4–8）。
+- 中心突出：第 0 行（含中心）行高放大 `centerScale = 1.15`，中心卡片 `items[0]` 恰好落在原点。
+- 槽位到作品的映射：第 `r` 行第 `c` 列的作品为 `items[MOD(c, n)]`（`n` 为作品数），即每行按固定顺序循环全部作品；行按整数编号向四方无限延伸，同一输入得到完全相同的排布，向四方拖动远离后回到原点，每个槽位的作品不变。中心行（第 0 行）的卡片序列与其它行一致，仅整行放大。
+- 可见性计算 `layoutVisibleBentoItems(items, viewportRect, plan)` 按「可见行 × 可见列」枚举（列边界用精确前缀和求逆，含负坐标），输出数量有界；所有卡片直立（`rotation = 0`），id 稳定为 `b<row>:<column>:<sourceId>`。
+- 工作台打开径向视图和视口尺寸变化时，按真实可用宽高重算行高（`bentoOptionsFor(viewportSize, aspects)`：在保留两侧相邻卡片提示 `NEIGHBOUR_HINT = 44` 与间距的前提下，约束中心行放大后的中心卡完整可见，并受 `40–108` 上下限约束），并重新居中；因此 320px 初始即完整显示中心图，两侧有相邻卡片探入，无需先缩放。
+- 不同宽高比混排时，行内宽窄不一，块边界处可能出现非相邻卡片之间的大于间距的背景区域；相邻实图边缘间距仍为 6px。这是不拉伸不裁切前提下的固有形态。
 
-`BENTO_OPTIONS` 暴露 `smallWidth`、`smallHeight`、`gap`；`getBentoViewportRect(viewportSize, viewportState)` 把视口状态换算为画布矩形。`web/radial-layout.js` 的环带引擎仍是独立纯函数契约，其导出与测试保持不变；Bento 层只依赖它的 `getViewportTransform`、`inverseTransformPoint` 与 `normalizeRadialItems`。
+`getBentoViewportRect(viewportSize, viewportState)` 把视口状态换算为画布矩形。`web/radial-layout.js` 的环带引擎仍是独立纯函数契约，其导出与测试保持不变；Bento 层只依赖它的 `getViewportTransform`、`inverseTransformPoint` 与 `normalizeRadialItems`。
 
 ## 视口：平移、缩放与逆变换
 

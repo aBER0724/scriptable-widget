@@ -1,10 +1,12 @@
 import assert from "node:assert/strict"
 import { getViewportTransform } from "../../web/radial-layout.js"
 import {
-  BENTO_OPTIONS,
+  bentoOptionsFor,
+  familyAspect,
   getBentoViewportRect,
   layoutVisibleBentoItems
 } from "../../web/radial-view.js"
+import { pickFamily } from "../../web/model.js"
 import { TEXT, IMAGE, flush, jsonResponse } from "./web-host.mjs"
 
 class FakeClassList {
@@ -224,9 +226,15 @@ const expectedLayout = (entries, viewport = { width: 320, height: 340 }) => {
   })
   const rect = getBentoViewportRect(viewport, transform)
   return layoutVisibleBentoItems(
-    sorted.map((entry) => ({ id: `${entry.widget.id}@${entry.version}` })),
+    sorted.map((entry) => ({
+      id: `${entry.widget.id}@${entry.version}`,
+      aspect: familyAspect(pickFamily(entry.widget, "medium"))
+    })),
     rect,
-    BENTO_OPTIONS
+    bentoOptionsFor(
+      viewport,
+      sorted.map((entry) => familyAspect(pickFamily(entry.widget, "medium")))
+    )
   )
 }
 

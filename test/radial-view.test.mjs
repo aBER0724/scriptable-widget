@@ -7,7 +7,11 @@ import {
   inverseTransformPoint,
   transformPoint
 } from "../web/radial-layout.js"
-import { getBentoViewportRect, layoutVisibleBentoItems } from "../web/radial-view.js"
+import {
+  bentoOptionsFor,
+  getBentoViewportRect,
+  layoutVisibleBentoItems
+} from "../web/radial-view.js"
 import { COPY, createStudio } from "../web/model.js"
 import { IMAGE, TEXT, deferred, flush, makeApi, makeSlot, makeWidget } from "./helpers/web-host.mjs"
 import {
@@ -278,7 +282,7 @@ test("radial view drag pan, wheel zoom and pinch zoom update the viewport and su
   assert.ok(afterPinch.scale > beforePinch.scale)
   assert.ok(afterPinch.scale <= 2.5)
 
-  const center = [...world.children].find((card) => card.dataset.layoutId.startsWith("b0:0:0:"))
+  const center = [...world.children].find((card) => card.dataset.layoutId.startsWith("b0:0:"))
   assert.ok(center, "the center card must be present")
   const centerScreen = transformPoint(
     { x: Number.parseFloat(center.style.left), y: Number.parseFloat(center.style.top) },
@@ -309,7 +313,8 @@ test("refresh updates radial cards while active and handles empty and single-ite
   const app = await bootApp({ widgets: initial })
   await connectApp(app)
   toggleView(app)
-  assert.equal(app.byId("radial-world").children.length, 3)
+  const initialCount = app.byId("radial-world").children.length
+  assert.ok(initialCount > 1 && initialCount <= 120, "the bento view must be dense but bounded")
 
   app.setWidgets([])
   app.byId("refresh-button").emit("click")
@@ -331,7 +336,7 @@ test("refresh updates radial cards while active and handles empty and single-ite
   assert.equal(new Set(cards.map((card) => card.dataset.layoutId)).size, cards.length)
   assert.ok(cards.length >= 3, "the solo item must repeat across visible bento periods")
   assert.ok(cards[0].dataset.layoutId.endsWith("solo@1"))
-  assert.ok(cards.some((card) => card.dataset.layoutId.startsWith("b0:0:0:")))
+  assert.ok(cards.some((card) => card.dataset.layoutId.startsWith("b0:0:")))
   assert.ok(allText(cards[0]).includes("Solo 作品"))
   const image = cards[0].children.find((child) => child.classList.contains("radial-card-image"))
   assert.equal(image.hidden, false)
@@ -350,7 +355,8 @@ test("disconnect clears radial state and reconnect starts from the accessible li
   const app = await bootApp({ widgets })
   await connectApp(app)
   toggleView(app)
-  assert.equal(app.byId("radial-world").children.length, 3)
+  const beforeDisconnect = app.byId("radial-world").children.length
+  assert.ok(beforeDisconnect > 1 && beforeDisconnect <= 120)
 
   app.byId("disconnect-button").emit("click")
   assert.equal(app.byId("workspace").hidden, true)
@@ -365,9 +371,9 @@ test("disconnect clears radial state and reconnect starts from the accessible li
   assert.equal(app.byId("radial-stage").hidden, true)
   assert.equal(app.byId("library-list").hidden, false)
   toggleView(app)
-  assert.equal(app.byId("radial-world").children.length, 3)
+  assert.equal(app.byId("radial-world").children.length, beforeDisconnect)
   assert.equal(
-    app.document.activeElement.dataset.layoutId.startsWith("b0:0:0:"),
+    app.document.activeElement.dataset.layoutId.startsWith("b0:0:"),
     true,
     "focus must return to the center card"
   )
@@ -384,6 +390,7 @@ test("radial stylesheet keeps touch, focus, overflow and reduced-motion safeguar
   assert.match(TEXT.css, /\.workspace\.is-radial-view \.workspace-grid\s*\{/)
   assert.match(TEXT.css, /@media \(prefers-reduced-motion: reduce\)/)
   assert.match(radialView, /layoutVisibleBentoItems/)
+  assert.match(radialView, /bentoOptionsFor/)
   assert.match(radialUi, /hitTestRadialItems/)
   assert.match(radialUi, /selectEntry/)
   assert.doesNotMatch(
@@ -460,131 +467,93 @@ test("radial preview loader deduplicates versions, limits concurrency and drops 
   assert.equal(await fresh, "fresh-alpha-1")
 })
 
-test("bento layout tiles the plane with edge-aligned upright cards and no holes", () => {
-  const items = [{ id: "alpha@2" }, { id: "alpha@1" }, { id: "beta@1" }]
+test("bento layout lays out aspect-true rows edge-to-edge with no holes", () => {
+  const items = [
+    { id: "alpha@2", aspect: 344 / 160 },
+    { id: "alpha@1", aspect: 1 },
+    { id: "beta@1", aspect: 344 / 360 }
+  ]
+  const plan = { rowHeight: 108, gap: 6, centerScale: 1.15 }
   const originRect = getBentoViewportRect(
     { width: 900, height: 600 },
     { scale: 1, offsetX: 450, offsetY: 300 }
   )
   assert.deepEqual(originRect, { x: -450, y: -300, width: 900, height: 600 })
 
-  const origin = layoutVisibleBentoItems(items, originRect)
+  const origin = layoutVisibleBentoItems(items, originRect, plan)
   const center = origin.find((card) => card.x === 0 && card.y === 0)
   assert.ok(center, "one card must sit exactly on the center focus")
   assert.equal(center.sourceId, "alpha@2")
   assert.equal(center.ring, 0)
-  assert.deepEqual([center.width, center.height, center.rotation], [470, 222, 0])
-
-  const smalls = origin.filter((card) => card !== center)
-  assert.ok(smalls.length >= 4, "the center must be surrounded by small cards")
-  assert.ok(
-    smalls.every(
-      (card) =>
-        card.rotation === 0 &&
-        ((card.width === 470 && card.height === 222) || (card.width === 232 && card.height === 108))
-    ),
-    "surrounding cards must keep the real landscape aspect and stay upright"
+  assert.deepEqual(
+    [center.width, center.height, center.rotation],
+    [plan.rowHeight * plan.centerScale * (344 / 160), plan.rowHeight * plan.centerScale, 0]
   )
 
-  const rects = new Map(
-    origin.map((card) => [
-      card.id,
-      {
-        left: card.x - card.width / 2,
-        right: card.x + card.width / 2,
-        top: card.y - card.height / 2,
-        bottom: card.y + card.height / 2
-      }
-    ])
-  )
+  const rows = new Map()
+  for (const card of origin) {
+    const top = card.y - card.height / 2
+    const key = Math.round(top * 1000) / 1000
+    if (!rows.has(key)) rows.set(key, [])
+    rows.get(key).push(card)
+  }
+  assert.ok(rows.size >= 4, "the mosaic must stitch multiple rows")
+
+  const rowTops = [...rows.keys()].sort((a, b) => a - b)
   const eps = 1e-6
-  const covers = (rect, point) =>
-    point.x >= rect.left - eps &&
-    point.x <= rect.right + eps &&
-    point.y >= rect.top - eps &&
-    point.y <= rect.bottom + eps
-
-  for (let a = 0; a < origin.length; a += 1) {
-    for (let b = a + 1; b < origin.length; b += 1) {
-      const A = rects.get(origin[a].id)
-      const B = rects.get(origin[b].id)
-      const overlapX = Math.min(A.right, B.right) - Math.max(A.left, B.left)
-      const overlapY = Math.min(A.bottom, B.bottom) - Math.max(A.top, B.top)
+  let previousBottom = null
+  for (const top of rowTops) {
+    const row = rows.get(top)
+    const expectedRowHeight = row.some((card) => card.ring === 0)
+      ? plan.rowHeight * plan.centerScale
+      : plan.rowHeight
+    assert.ok(
+      row.every((card) => card.height === expectedRowHeight),
+      "cards in a row share the row height"
+    )
+    for (const card of row) {
+      const aspect = items.find((item) => item.id === card.sourceId).aspect
+      const expectedWidth = expectedRowHeight * aspect
       assert.ok(
-        overlapX <= eps || overlapY <= eps,
-        `cards ${origin[a].id} and ${origin[b].id} overlap`
+        Math.abs(card.width - expectedWidth) < 1e-6,
+        `card width must equal row height x aspect (${card.id})`
       )
     }
-  }
-
-  // every macro cell of every visible period must be covered by exactly one card (no holes)
-  const geometry = { macroColumn: 238, macroRow: 114, periodWidth: 714, periodHeight: 228 }
-  const originX = -235
-  const originY = -111
-  const visiblePeriods = new Set(
-    origin.map((card) => {
-      const [, py, px] = /^b(-?\d+):(-?\d+):/.exec(card.id)
-      return `${Number(py)}:${Number(px)}`
-    })
-  )
-  for (const periodKey of visiblePeriods) {
-    const [py, px] = periodKey.split(":").map(Number)
-    for (let column = 0; column < 3; column += 1) {
-      for (let row = 0; row < 2; row += 1) {
-        const point = {
-          x: px * geometry.periodWidth + originX + column * geometry.macroColumn + 4,
-          y: py * geometry.periodHeight + originY + row * geometry.macroRow + 4
-        }
-        if (
-          point.x < originRect.x ||
-          point.x > originRect.x + originRect.width ||
-          point.y < originRect.y ||
-          point.y > originRect.y + originRect.height
-        ) {
-          continue
-        }
-        const covering = origin.filter((card) => covers(rects.get(card.id), point))
-        assert.equal(
-          covering.length,
-          1,
-          `macro cell (${periodKey} col ${column} row ${row}) must be covered by exactly one card`
-        )
-      }
+    const ordered = [...row].sort((a, b) => a.x - b.x)
+    for (let index = 1; index < ordered.length; index += 1) {
+      const left = ordered[index - 1]
+      const right = ordered[index]
+      const gap = right.x - right.width / 2 - (left.x + left.width / 2)
+      assert.ok(
+        Math.abs(gap - plan.gap) < eps,
+        `consecutive cards must sit ${plan.gap}px apart (got ${gap})`
+      )
     }
+    if (previousBottom !== null) {
+      assert.ok(Math.abs(top - previousBottom - plan.gap) < eps, "rows must sit 6px apart")
+    }
+    previousBottom = top + expectedRowHeight
   }
 
-  // the stitched edges sit at the 6px gap target: center card to its right and bottom neighbours
-  const centerRect = rects.get(center.id)
-  const rightNeighbor = origin.find(
-    (card) =>
-      card.id === `b0:0:1:${card.sourceId}` &&
-      Math.abs(rects.get(card.id).left - centerRect.right - 6) < eps
+  const smallOnly = origin.find((card) => card.sourceId === "alpha@1")
+  assert.ok(smallOnly, "the square preview must be present")
+  assert.ok(
+    Math.abs(smallOnly.width / smallOnly.height - 1) < 1e-6,
+    "a square preview must occupy a square slot, not a landscape slot with blank bands"
   )
-  assert.ok(rightNeighbor, "the center card must have a right neighbour 6px away")
-  const bottomNeighbor = origin.find(
-    (card) =>
-      card.id === `b1:0:0:${card.sourceId}` &&
-      Math.abs(rects.get(card.id).top - centerRect.bottom - 6) < eps
-  )
-  assert.ok(bottomNeighbor, "the center card must have a bottom neighbour 6px away")
 
-  const centerIndex = origin.indexOf(center)
-  const stitched = origin.filter((card, index) => {
-    if (index === centerIndex) return false
-    const R = rects.get(card.id)
-    const overlapX = Math.min(centerRect.right, R.right) - Math.max(centerRect.left, R.left)
-    const overlapY = Math.min(centerRect.bottom, R.bottom) - Math.max(centerRect.top, R.top)
-    return overlapX > eps || overlapY > eps
-  })
-  assert.ok(stitched.length >= 4, "the center card must be stitched into its surroundings")
-
-  assert.deepEqual(layoutVisibleBentoItems(items, originRect), origin)
+  assert.deepEqual(layoutVisibleBentoItems(items, originRect, plan), origin)
 })
 
 test("bento layout continues across far four-direction viewports and stays stable", () => {
-  const items = [{ id: "alpha@2" }, { id: "alpha@1" }, { id: "beta@1" }]
+  const items = [
+    { id: "alpha@2", aspect: 344 / 160 },
+    { id: "alpha@1", aspect: 1 },
+    { id: "beta@1", aspect: 344 / 360 }
+  ]
+  const plan = { rowHeight: 108, emphasisRowHeight: 222, gap: 6 }
   const originRect = { x: -450, y: -300, width: 900, height: 600 }
-  const origin = layoutVisibleBentoItems(items, originRect)
+  const origin = layoutVisibleBentoItems(items, originRect, plan)
   const farRects = [
     { x: 50000, y: -300, width: 900, height: 600 },
     { x: -50300, y: -300, width: 900, height: 600 },
@@ -593,17 +562,67 @@ test("bento layout continues across far four-direction viewports and stays stabl
     { x: 10000000, y: -10000000, width: 900, height: 600 }
   ]
   for (const rect of farRects) {
-    const visible = layoutVisibleBentoItems(items, rect)
+    const visible = layoutVisibleBentoItems(items, rect, plan)
     assert.ok(visible.length > 0 && visible.length < 200)
     assert.equal(new Set(visible.map((card) => card.id)).size, visible.length)
-    assert.ok(visible.every((card) => card.rotation === 0 && [470, 232].includes(card.width)))
+    assert.ok(visible.every((card) => card.rotation === 0))
     assert.ok(visible.every((card) => items.some((source) => source.id === card.sourceId)))
+    assert.ok(
+      visible.every(
+        (card) =>
+          Math.abs(
+            card.width / card.height - items.find((item) => item.id === card.sourceId).aspect
+          ) < 1e-6
+      )
+    )
   }
-  const farSingle = layoutVisibleBentoItems([{ id: "solo" }], farRects[4])
+  const farSingle = layoutVisibleBentoItems([{ id: "solo", aspect: 344 / 160 }], farRects[4], plan)
   assert.ok(farSingle.length > 0 && farSingle.length < 200)
   assert.ok(farSingle.every((card) => card.sourceId === "solo"))
   assert.equal(new Set(farSingle.map((card) => card.id)).size, farSingle.length)
-  assert.deepEqual(layoutVisibleBentoItems(items, originRect), origin)
+  assert.deepEqual(layoutVisibleBentoItems(items, originRect, plan), origin)
+})
+
+test("bento plan fits the center card and keeps side hints at 320px", () => {
+  const aspects = [344 / 160, 1, 344 / 360]
+  const plan = bentoOptionsFor({ width: 320, height: 844 }, aspects)
+  assert.equal(plan.gap, 6)
+  assert.ok(plan.rowHeight >= 40)
+  const centerWidth = plan.centerScale * plan.rowHeight * aspects[0]
+  assert.ok(
+    centerWidth <= 320 - 2 * (44 + 6),
+    `the center card (${centerWidth}px) must fit the 320px viewport with side hints`
+  )
+  const rect = getBentoViewportRect(
+    { width: 320, height: 844 },
+    { scale: 1, offsetX: 160, offsetY: 422 }
+  )
+  const items = [
+    { id: "alpha@2", aspect: 344 / 160 },
+    { id: "alpha@1", aspect: 1 },
+    { id: "beta@1", aspect: 344 / 360 }
+  ]
+  const visible = layoutVisibleBentoItems(items, rect, plan)
+  const center = visible.find((card) => card.ring === 0)
+  assert.ok(center, "the center card must exist")
+  assert.ok(
+    center.x - center.width / 2 >= rect.x - 1e-6 &&
+      center.x + center.width / 2 <= rect.x + rect.width + 1e-6,
+    "the center card must be fully visible at 320px"
+  )
+  const leftHint = visible.find(
+    (card) =>
+      card !== center &&
+      card.x + card.width / 2 <= center.x - center.width / 2 + plan.gap + 4 &&
+      card.x + card.width / 2 > rect.x
+  )
+  const rightHint = visible.find(
+    (card) =>
+      card !== center &&
+      card.x - card.width / 2 >= center.x + center.width / 2 - plan.gap - 4 &&
+      card.x - card.width / 2 < rect.x + rect.width
+  )
+  assert.ok(leftHint || rightHint, "neighbouring cards must peek in from the sides")
 })
 
 test("radial cards show shared service PNG previews and recycle visible rings during far panning", async () => {
@@ -760,7 +779,11 @@ test("failed radial previews recover when the user refreshes", async () => {
   assert.ok(betaCards().length > 0)
   assert.ok(betaCards().every((card) => imageOf(card).hidden))
   assert.equal(previewRequests().length, 3)
-  assert.equal(app.requests.at(-1).body.widget.id, "beta")
+  assert.equal(
+    previewRequests().filter((request) => request.body.widget.id === "beta").length,
+    1,
+    "the failed beta preview must not be retried automatically"
+  )
 
   betaDown = false
   app.byId("refresh-button").emit("click")
@@ -768,8 +791,13 @@ test("failed radial previews recover when the user refreshes", async () => {
   await flush()
   await flush()
 
+  console.error("REQS", JSON.stringify(previewRequests().map((r) => r.body.widget.id)))
   assert.equal(previewRequests().length, 4)
-  assert.equal(app.requests.at(-1).body.widget.id, "beta")
+  assert.equal(
+    previewRequests().filter((request) => request.body.widget.id === "beta").length,
+    2,
+    "the beta preview must be retried exactly once after the refresh"
+  )
   assert.ok(betaCards().every((card) => !imageOf(card).hidden))
   assert.ok(
     betaCards().every((card) => imageOf(card).src === "data:image/png;base64,iVBORw0KGgoBBB=")
@@ -841,7 +869,7 @@ test("arrow keys traverse beyond the visible edge and Shift+arrows pan the canva
   const viewport = app.byId("radial-viewport")
   const world = app.byId("radial-world")
   let focused = app.document.activeElement
-  assert.ok(focused.dataset.layoutId.startsWith("b0:0:0:"), "focus must start on the center card")
+  assert.ok(focused.dataset.layoutId.startsWith("b0:0:"), "focus must start on the center card")
   const initialIds = new Set([...world.children].map((card) => card.dataset.layoutId))
   const initialCount = initialIds.size
   const itemIds = new Set(widgets.map((widget) => `${widget.widget.id}@${widget.version}`))
