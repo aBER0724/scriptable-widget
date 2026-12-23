@@ -51,7 +51,7 @@ npm start
 
 ## 导入示例作品
 
-依次导入 `examples/dusk.json`（暮色）和 `examples/night-run.json`（夜跑记录），每次导入后都点「存为新版本」。两件作品都有小、中、大和特大号四种尺寸。试着把暮色的 `time` 改为另一个日落时间，再点「试画」；也可以切到「特大号」看横向构图。
+依次导入 `examples/dusk.json`（暮色）和 `examples/night-run.json`（夜跑记录），每次导入后都点「存为新版本」。两件作品都有小、中、大、竖屏特大号和横向特大号五种尺寸。试着把暮色的 `time` 改为另一个日落时间，再点「试画」；「特大号」用于手机竖屏构图，标有「横向」的「特大号」用于 iPad 横向构图。
 
 只有特大号视图的作品也能单独入库和使用：编辑器只会显示可用的尺寸，旧作品不会出现假的特大号按钮。
 
@@ -62,13 +62,14 @@ npm start
 | `small` | 160×160 | `0 0 160 160` | 320×320 |
 | `medium` | 344×160 | `0 0 344 160` | 688×320 |
 | `large` | 344×360 | `0 0 344 360` | 688×720 |
+| `extraLargePortrait` | 360×712 | `0 0 360 712` | 720×1424 |
 | `extraLarge` | 712×360 | `0 0 712 360` | 1424×720 |
 
-iPad 支持横向的特大号小组件（`extraLarge`）。本项目采用 712×360 的设计画布，导出 1424×720 像素的 PNG。这是项目约定，不是设备的实际尺寸。旧作品无需补齐特大号视图，原有槽位可继续使用。完整的 SVG 安全规则见 `protocol/GUIDE.md`。
+`extraLargePortrait` 是 iPhone 竖屏特大号小组件，使用 360×712 设计画布并导出 720×1424 像素的 PNG。它是 Scriptable 官方视图名，要求 iOS/iPadOS 27 或更新版本的 Scriptable；缺少 `presentExtraLargePortrait` 的旧版会显示「当前 Scriptable 版本不支持特大号竖屏，请升级到 iOS/iPadOS 27+ 的最新版本。」，不会静默回退到其他尺寸。
 
-用户口中的「特大号」在手机上指竖屏的 `extraLargePortrait`（Scriptable 官方名，需要 iOS/iPadOS 27+）。它与上表的横版 `extraLarge` 是两个不同的视图：竖屏协议与样例尚未定稿（待 T20/T21 合入），当前服务、工作台与脚本均未提供竖屏视图，也未在对应真机上实测；在此之前不要把横版 `extraLarge` 当作手机竖屏特大号使用。
+`extraLarge` 是 iPad 横向特大号小组件，使用 712×360 设计画布并导出 1424×720 像素的 PNG。两种特大号是彼此独立的视图与槽位尺寸，也是项目约定，不是设备的实际尺寸；完整 SVG 安全规则见 `protocol/GUIDE.md`。旧三尺寸作品和只有横版 `extraLarge` 的作品无需补齐竖版视图，原有槽位可继续使用。
 
-浏览器走查用 `npm run browser-smoke` 复跑：脚本会用本地临时数据和隔离令牌启动真实服务与 Chromium，覆盖空库、上传、草稿不入库、生成替身、试画、槽位切换、设备快照字节一致、特大号预览 1424×720、旧三尺寸禁用特大号按钮，以及桌面和 320px 无横向溢出，截图保存在 `.tmp/browser-smoke-screens/`。
+浏览器走查用 `npm run browser-smoke` 复跑：脚本会用本地临时数据和隔离令牌启动真实服务与 Chromium，覆盖原九阶段、横纵两种特大号设计画布与调参重画、应用后设备快照 PNG 逐字节一致、仅竖版/仅横版/旧三尺寸可选性、桌面和 320px 控件与安全线/出血线、无横向溢出，以及用真实仅竖版 PNG 检查 Bento 中心完整、比例和相邻实图边缘 4–8 CSS px；截图与 `measurements.json` 保存在 `.tmp/browser-smoke-screens/`。
 
 暮色默认参数为 `title: "暮色"`、`subtitle: "今日日落"`、`time: "18:42"`；夜跑记录默认参数为 `title: "夜跑记录"`、`metric: "本周跑量"`、`value: "12.8 km"`。
 
@@ -123,7 +124,7 @@ curl -H "Authorization: Bearer $DEVICE_TOKEN" \
 # => {"protocol":1,"slotId":"home-1","revision":1,"family":"medium","image":"iVBORw0KGgo…"}
 ```
 
-特大号槽位用 `family=extraLarge`，返回 1424×720 的 PNG（见上面的尺寸表）。
+特大号槽位用 `family=extraLarge` 返回横版 1424×720 PNG；竖屏特大号槽位用 `family=extraLargePortrait` 返回 720×1424 PNG（见上面的尺寸表）。
 
 ## 回退版本
 
@@ -135,7 +136,7 @@ curl -H "Authorization: Bearer $DEVICE_TOKEN" \
 
 ## 安装 Scriptable 脚本
 
-在 Scriptable 新建脚本，粘贴 `scriptable/AgentWidget.js` 的完整内容并运行。填入设备可访问的 HTTPS 服务根地址（不含 `/api/v1`）和设备令牌，点「保存」写入钥匙串。首次运行若提示填写槽位名，在主屏幕添加与槽位同尺寸的 Scriptable 小组件，选中该脚本，在参数栏填入 `home-1`。
+在 Scriptable 新建脚本，粘贴 `scriptable/AgentWidget.js` 的完整内容并运行。填入设备可访问的 HTTPS 服务根地址（不含 `/api/v1`）和设备令牌，点「保存」写入钥匙串。首次运行若提示填写槽位名，在主屏幕添加与槽位同尺寸的 Scriptable 小组件，选中该脚本，在参数栏填入 `home-1`。手机竖屏特大号需要 iOS/iPadOS 27+ 的 Scriptable，并使用 `extraLargePortrait` 尺寸；旧版会停在明确的不支持提示，不请求快照。iPad 横向特大号使用 `extraLarge` 尺寸。
 
 脚本把服务根地址存入钥匙串键 `agent-widget.server`，设备令牌存入 `agent-widget.token`。生产脚本只接受 `https://` 地址；填入普通 HTTP 会被拒绝。
 
@@ -147,7 +148,7 @@ curl -H "Authorization: Bearer $DEVICE_TOKEN" \
 
 ## Mac 实测状态
 
-本机 Mac 的 Scriptable 1.6.2（build 174）仅在应用内成功预览了测试脚本内嵌的暮色 PNG。尚未添加桌面小组件，也未在该应用中实测网络同步或点按刷新。此结果不代表 iPhone 真机验证通过。手机竖屏特大号（`extraLargePortrait`，iOS/iPadOS 27+）与 iPhone 真机均未有可用测试环境，未实测、不宣称已测。
+本机 Mac 的 Scriptable 1.6.2（build 174）仅在应用内成功预览了测试脚本内嵌的暮色 PNG。尚未添加桌面小组件，也未在该应用中实测网络同步或点按刷新。此结果不代表 iPhone 或 iPad 真机验证通过。手机竖屏特大号（`extraLargePortrait`，仅 iOS/iPadOS 27+）在未有对应真机前不宣称已测；浏览器自动化与模拟宿主结果也不替代真机验证。
 
 ## 部署与 HTTPS
 
@@ -197,4 +198,4 @@ npm start
 
 ## 限制
 
-作品只支持静态 SVG，参数只能替换已声明的文字，示例中的时间和跑量不会自动更新。设备收到的是 PNG，不执行作品代码。离线显示需要同一服务、设备令牌、槽位和尺寸下已有可用缓存。尚未实测外部模型或托管部署。
+作品只支持静态 SVG，参数只能替换已声明的文字，示例中的时间和跑量不会自动更新。设备收到的是 PNG，不执行作品代码。离线显示需要同一服务、设备令牌、槽位和尺寸下已有可用缓存。竖屏特大号 `extraLargePortrait` 需要 iOS/iPadOS 27+ 的 Scriptable；真实 iPhone/iPad 尚未实测。尚未实测外部模型或托管部署。
