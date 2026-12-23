@@ -367,3 +367,266 @@ test("empty library to two-slot sync and offline cache through real HTTP and Scr
   assert.equal(offlineBuffer.equals(nightBuffer), true)
   assert.equal(requestLog.length, 4)
 })
+
+test("extraLarge slots sync 1424x720 bytes to the device with isolation and offline cache", async (t) => {
+  const tokens = {
+    admin: `xl-admin-${Math.random().toString(36).slice(2)}`,
+    agent: `xl-agent-${Math.random().toString(36).slice(2)}`,
+    device: `xl-device-${Math.random().toString(36).slice(2)}`
+  }
+  const instance = await startIntegrationServer(t, tokens)
+  const { url: baseUrl } = instance
+
+  const wideOnly = {
+    protocol: 1,
+    id: "wide-only",
+    name: "横向横幅",
+    views: {
+      extraLarge:
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 712 360"><rect width="712" height="360" fill="#1b2440"/><text x="28" y="70" font-family="sans-serif" font-size="44" font-weight="700" fill="#f4f7ff">{{title}}</text></svg>'
+    },
+    defaults: { title: "横向横幅" }
+  }
+  const legacyOnly = {
+    protocol: 1,
+    id: "legacy-only",
+    name: "旧三尺寸",
+    views: {
+      small:
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 160"><rect width="160" height="160" fill="#234"/><text x="12" y="80" font-family="sans-serif" font-size="18" fill="#fff">{{title}}</text></svg>',
+      medium:
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 344 160"><rect width="344" height="160" fill="#345"/><text x="16" y="80" font-family="sans-serif" font-size="28" fill="#fff">{{title}}</text></svg>',
+      large:
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 344 360"><rect width="344" height="360" fill="#456"/><text x="16" y="180" font-family="sans-serif" font-size="36" fill="#fff">{{title}}</text></svg>'
+    },
+    defaults: { title: "旧三尺寸" }
+  }
+  const agentApi = createApi({ baseUrl: `${baseUrl}/api/v1` })
+  assert.deepEqual(await agentApi.putWidget(tokens.agent, DUSK), { widget: DUSK, version: 1 })
+  assert.deepEqual(await agentApi.putWidget(tokens.agent, wideOnly), {
+    widget: wideOnly,
+    version: 1
+  })
+  assert.deepEqual(await agentApi.putWidget(tokens.agent, legacyOnly), {
+    widget: legacyOnly,
+    version: 1
+  })
+
+  const adminStudio = createTestStudio(baseUrl)
+  assert.equal(await adminStudio.connect(tokens.admin), true)
+  assert.deepEqual(
+    adminStudio.getState().widgets.map((entry) => entry.widget.id),
+    ["dusk", "legacy-only", "wide-only"]
+  )
+
+  const extraLargePreview = await (
+    await fetch(`${baseUrl}/api/v1/preview`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${tokens.admin}`,
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify({ widget: DUSK, family: "extraLarge", params: { title: "XL 预览" } })
+    })
+  ).json()
+  const extraLargePreviewBuffer = pngBuffer(extraLargePreview.image)
+  assert.equal(extraLargePreviewBuffer.readUInt32BE(16), 1424)
+  assert.equal(extraLargePreviewBuffer.readUInt32BE(20), 720)
+
+  assert.equal(await adminStudio.selectEntry("dusk", 1), true)
+  assert.equal(await adminStudio.setFamily("extraLarge"), true)
+  assert.equal(await adminStudio.setParam("title", "XL 槽位标题"), true)
+  assert.equal(await adminStudio.preview(), true)
+  let state = adminStudio.getState()
+  assert.equal(state.family, "extraLarge")
+  assert.equal(state.preview.status, "ready")
+  const studioExtraLargeImage = state.preview.image
+  assert.equal(pngBuffer(studioExtraLargeImage).readUInt32BE(16), 1424)
+  assert.equal(pngBuffer(studioExtraLargeImage).readUInt32BE(20), 720)
+
+  const directExtraLarge = await (
+    await fetch(`${baseUrl}/api/v1/preview`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${tokens.admin}`,
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify({ widget: DUSK, family: "extraLarge", params: { title: "XL 槽位标题" } })
+    })
+  ).json()
+  assert.equal(studioExtraLargeImage, directExtraLarge.image)
+
+  assert.equal(await adminStudio.createSlot("xl-slot"), true)
+  state = adminStudio.getState()
+  const xlSlot = state.slots.find((slot) => slot.id === "xl-slot")
+  assert.equal(xlSlot.family, "extraLarge")
+  assert.equal(xlSlot.revision, 1)
+  assert.equal(xlSlot.params.title, "XL 槽位标题")
+
+  const legacySlot = await fetch(`${baseUrl}/api/v1/slots/legacy-slot`, {
+    method: "PUT",
+    headers: {
+      Authorization: `Bearer ${tokens.admin}`,
+      "Content-Type": "application/json"
+    },
+    body: JSON.stringify({
+      widgetId: "legacy-only",
+      version: 1,
+      family: "small",
+      params: { title: "旧尺寸正常" },
+      expectedRevision: 0
+    })
+  })
+  assert.equal(legacySlot.status, 200)
+  assert.equal((await legacySlot.json()).family, "small")
+
+  const extraLargeSnapshot = await (
+    await fetch(`${baseUrl}/api/v1/slots/xl-slot/snapshot?family=extraLarge`, {
+      headers: { Authorization: `Bearer ${tokens.device}` }
+    })
+  ).json()
+  assert.equal(extraLargeSnapshot.protocol, 1)
+  assert.equal(extraLargeSnapshot.slotId, "xl-slot")
+  assert.equal(extraLargeSnapshot.family, "extraLarge")
+  assert.equal(extraLargeSnapshot.revision, 1)
+  const extraLargeBuffer = pngBuffer(extraLargeSnapshot.image)
+  assert.equal(extraLargeBuffer.readUInt32BE(16), 1424)
+  assert.equal(extraLargeBuffer.readUInt32BE(20), 720)
+  assert.equal(
+    extraLargeBuffer.equals(studioExtraLargeImage && pngBuffer(studioExtraLargeImage)),
+    true
+  )
+  assert.equal(extraLargeBuffer.equals(extraLargePreviewBuffer), false)
+
+  const requestLog = []
+  const host = createScriptableHost({
+    requestHandler: async (request) => {
+      const target = new URL(request.url)
+      assert.equal(target.origin, TEST_ORIGIN)
+      assert.match(target.pathname, /^\/api\/v1\/slots\/xl-slot\/snapshot$/)
+      assert.equal(request.headers.Authorization, `Bearer ${tokens.device}`)
+      requestLog.push({ search: target.search, family: target.searchParams.get("family") })
+      const upstream = await fetch(`${baseUrl}${target.pathname}${target.search}`, {
+        headers: {
+          Authorization: request.headers.Authorization,
+          Accept: request.headers.Accept
+        }
+      })
+      return { statusCode: upstream.status, body: await upstream.text() }
+    }
+  })
+  host.keychain.set(KEYCHAIN_SERVER, TEST_ORIGIN)
+  host.keychain.set(KEYCHAIN_TOKEN, tokens.device)
+
+  const firstRun = await host.run({
+    runsInWidget: true,
+    widgetFamily: "extraLarge",
+    widgetParameter: "xl-slot"
+  })
+  const firstBuffer = renderedImageBuffer(firstRun.widget)
+  assert.ok(firstBuffer, "extraLarge automatic redraw should render the snapshot")
+  assert.equal(firstBuffer.readUInt32BE(16), 1424)
+  assert.equal(firstBuffer.readUInt32BE(20), 720)
+  assert.equal(firstBuffer.equals(extraLargeBuffer), true)
+  assert.equal(requestLog.length, 1)
+
+  const action = findWidgetAction(firstRun.widget)
+  assert.ok(action, "extraLarge automatic redraw should register a tap action")
+  assert.equal(action.options.id, "refresh")
+
+  const tapRun = await host.run({
+    runsInWidget: true,
+    widgetFamily: "extraLarge",
+    widgetParameter: "xl-slot",
+    widgetAction: action
+  })
+  const tapBuffer = renderedImageBuffer(tapRun.widget)
+  assert.ok(tapBuffer)
+  assert.equal(tapBuffer.equals(extraLargeBuffer), true)
+  assert.equal(requestLog.length, 2)
+  assert.deepEqual(
+    requestLog.map((entry) => entry.family),
+    ["extraLarge", "extraLarge"]
+  )
+
+  assert.equal(await adminStudio.selectSlot("xl-slot"), true)
+  assert.equal(await adminStudio.setParam("title", "XL 切换后"), true)
+  assert.equal(await adminStudio.applySlot(), true)
+  state = adminStudio.getState()
+  const xlSlotAfterUpdate = state.slots.find((slot) => slot.id === "xl-slot")
+  assert.equal(xlSlotAfterUpdate.revision, 2)
+  assert.equal(xlSlotAfterUpdate.params.title, "XL 切换后")
+
+  const switchedSnapshot = await (
+    await fetch(`${baseUrl}/api/v1/slots/xl-slot/snapshot?family=extraLarge`, {
+      headers: { Authorization: `Bearer ${tokens.device}` }
+    })
+  ).json()
+  assert.equal(switchedSnapshot.revision, 2)
+  const switchedBuffer = pngBuffer(switchedSnapshot.image)
+  assert.equal(switchedBuffer.readUInt32BE(16), 1424)
+  assert.equal(switchedBuffer.readUInt32BE(20), 720)
+  assert.equal(switchedBuffer.equals(extraLargeBuffer), false)
+
+  const switchedRun = await host.run({
+    runsInWidget: true,
+    widgetFamily: "extraLarge",
+    widgetParameter: "xl-slot"
+  })
+  const switchedSyncBuffer = renderedImageBuffer(switchedRun.widget)
+  assert.ok(switchedSyncBuffer)
+  assert.equal(switchedSyncBuffer.equals(switchedBuffer), true)
+  assert.equal(requestLog.length, 3)
+
+  const legacySnapshot = await (
+    await fetch(`${baseUrl}/api/v1/slots/legacy-slot/snapshot?family=small`, {
+      headers: { Authorization: `Bearer ${tokens.device}` }
+    })
+  ).json()
+  const legacyBuffer = pngBuffer(legacySnapshot.image)
+  assert.equal(legacyBuffer.readUInt32BE(16), 320)
+  assert.equal(legacyBuffer.readUInt32BE(20), 320)
+  assert.equal(legacySnapshot.revision, 1)
+  assert.equal(legacyBuffer.equals(switchedBuffer), false)
+
+  const slotsBeforeShutdown = await (
+    await fetch(`${baseUrl}/api/v1/slots`, {
+      headers: { Authorization: `Bearer ${tokens.admin}` }
+    })
+  ).json()
+  assert.deepEqual(
+    slotsBeforeShutdown.slots.map((slot) => [slot.id, slot.widgetId, slot.family, slot.revision]),
+    [
+      ["legacy-slot", "legacy-only", "small", 1],
+      ["xl-slot", "dusk", "extraLarge", 2]
+    ]
+  )
+
+  await closeServer(instance)
+  const offlineRun = await host.run({
+    runsInWidget: true,
+    widgetFamily: "extraLarge",
+    widgetParameter: "xl-slot"
+  })
+  const offlineTexts = []
+  const visit = (node) => {
+    if (!node || typeof node !== "object") return
+    if (node.kind === "text") offlineTexts.push(node.text)
+    if (Array.isArray(node.children)) for (const child of node.children) visit(child)
+  }
+  visit(offlineRun.widget)
+  assert.ok(offlineTexts.includes(COPY.offline), `expected offline notice, got ${offlineTexts}`)
+  assert.ok(
+    offlineTexts.includes(COPY.showingCached),
+    `expected cached notice, got ${offlineTexts}`
+  )
+  const offlineBuffer =
+    offlineRun.widget.backgroundImage && offlineRun.widget.backgroundImage.buffer
+  assert.ok(offlineBuffer, "offline extraLarge run should keep the last successful artwork")
+  assert.equal(offlineBuffer.equals(switchedBuffer), true)
+  assert.equal(requestLog.filter((entry) => entry.family === "extraLarge").length >= 3, true)
+  assert.equal(
+    requestLog.every((entry) => entry.family === "extraLarge"),
+    true
+  )
+})
