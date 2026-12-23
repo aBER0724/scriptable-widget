@@ -1,0 +1,10 @@
+# Minimal allow list: everything is excluded, then only runtime inputs are re-included.
+**
+!package.json
+!package-lock.json
+!protocol/
+!protocol/**
+!server/
+!server/**
+!web/
+!web/**
