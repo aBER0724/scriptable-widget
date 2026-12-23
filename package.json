@@ -9,7 +9,8 @@
   "scripts": {
     "format": "node scripts/format.mjs",
     "start": "node server/index.mjs",
-    "verify": "node scripts/verify.mjs"
+    "verify": "node scripts/verify.mjs",
+    "browser-smoke": "node scripts/browser-smoke.mjs"
   },
   "dependencies": {
     "@resvg/resvg-js": "^2.6.2",
