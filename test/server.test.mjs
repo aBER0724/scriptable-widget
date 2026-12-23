@@ -891,16 +891,20 @@ test("createHttpServer requires injected store and generator objects", () => {
 
 test("node server/index.mjs starts from env, serves requests and shuts down cleanly", async (t) => {
   const dataDir = await makeDataDir(t)
-  const child = spawn(process.execPath, [SERVER_ENTRY], {
-    cwd: ROOT_DIR,
-    env: {
-      ...process.env,
-      ...BASE_ENV,
-      PORT: "0",
-      DATA_DIR: dataDir
-    },
-    stdio: ["ignore", "pipe", "pipe"]
-  })
+  const child = spawn(
+    process.execPath,
+    ["--import", path.resolve(ROOT_DIR, "test", "helpers", "sigterm-relay.mjs"), SERVER_ENTRY],
+    {
+      cwd: ROOT_DIR,
+      env: {
+        ...process.env,
+        ...BASE_ENV,
+        PORT: "0",
+        DATA_DIR: dataDir
+      },
+      stdio: ["ignore", "pipe", "pipe", "ipc"]
+    }
+  )
   t.after(() => {
     if (child.exitCode === null) child.kill("SIGKILL")
   })
@@ -936,12 +940,18 @@ test("node server/index.mjs starts from env, serves requests and shuts down clea
     assert.equal(stdout.includes(secret), false)
     assert.equal(stderr.includes(secret), false)
   }
-  child.kill("SIGTERM")
-  const exit = await new Promise((resolve) =>
-    child.once("exit", (code, signal) => resolve({ code, signal }))
-  )
-  assert.ok(
-    exit.code === 0 || (process.platform === "win32" && exit.code === 1 && exit.signal === null),
-    `clean shutdown expected exit code 0 (or Windows terminate code 1), got ${JSON.stringify(exit)}`
-  )
+  const exit = await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      if (child.exitCode === null) child.kill("SIGKILL")
+      reject(new Error("server did not shut down after IPC SIGTERM relay"))
+    }, 10000)
+    const onExit = (code, signal) => {
+      clearTimeout(timer)
+      resolve({ code, signal })
+    }
+    child.once("exit", onExit)
+    child.send({ kind: "deliver-signal" })
+  })
+  assert.equal(exit.code, 0)
+  assert.equal(exit.signal, null)
 })

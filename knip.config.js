@@ -63,6 +63,7 @@ export default {
     "protocol/*.{js,mjs,cjs}",
     "web/**/*.html",
     "test/**/*.test.{js,mjs,cjs}",
+    "test/helpers/*.{js,mjs,cjs}",
     "server/index.{js,mjs,cjs}"
   ],
   project: ["**/*.{js,mjs,cjs}", "web/**/*.html"],
