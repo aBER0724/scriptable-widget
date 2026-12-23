@@ -7,6 +7,15 @@ import path from "node:path"
 import { randomBytes } from "node:crypto"
 import { pathToFileURL } from "node:url"
 import { startServer } from "../server/index.mjs"
+import {
+  click,
+  clickSegment,
+  fill,
+  pageState,
+  selectChip,
+  stripDataUrl,
+  uploadFile
+} from "./browser-smoke-page.mjs"
 
 const root = path.resolve(import.meta.dirname, "..")
 const examplesDir = path.join(root, "examples")
@@ -320,66 +329,6 @@ function waitFor(page, label, expression, timeoutMs = 20000) {
   })
 }
 
-async function pageState(page) {
-  return JSON.parse(
-    await page.evaluate(`(() => {
-    const image = document.getElementById("preview-image")
-    const slot = document.querySelector(".slot-item")
-    return JSON.stringify({
-      workspaceHidden: document.getElementById("workspace").hidden,
-      emptyHidden: document.getElementById("library-empty").hidden,
-      emptyText: document.getElementById("library-empty").textContent.trim(),
-      chips: [...document.querySelectorAll(".version-chip")].map((chip) => chip.getAttribute("aria-label")),
-      draft: document.getElementById("draft-meta").innerText.replace(/\\n/g, " | "),
-      previewSrc: image.src,
-      previewWidth: image.naturalWidth,
-      previewHeight: image.naturalHeight,
-      slotText: slot ? slot.innerText.replace(/\\n/g, " | ") : null,
-      slotNotice: document.getElementById("slot-notice").textContent.trim(),
-      radialHidden: document.getElementById("radial-stage").hidden,
-      radialCards: document.querySelectorAll(".radial-card").length,
-      generatingHidden: document.getElementById("generate-loading").hidden,
-      loadingHidden: document.getElementById("workspace-loading").hidden,
-      overflow: document.documentElement.scrollWidth - window.innerWidth
-    })
-  })()`)
-  )
-}
-
-const click = (page, selector) =>
-  page.evaluate(`(() => {
-    const target = document.querySelector(${JSON.stringify(selector)})
-    target.click()
-  })()`)
-
-const fill = (page, selector, value) =>
-  page.evaluate(`(() => {
-    const field = document.querySelector(${JSON.stringify(selector)})
-    field.value = ${JSON.stringify(value)}
-    field.dispatchEvent(new Event("input", { bubbles: true }))
-  })()`)
-
-const uploadFile = (page, selector, fileName, content) =>
-  page.evaluate(`(() => {
-    const input = document.querySelector(${JSON.stringify(selector)})
-    const file = new File([${JSON.stringify(content)}], ${JSON.stringify(fileName)}, {
-      type: "application/json"
-    })
-    const transfer = new DataTransfer()
-    transfer.items.add(file)
-    input.files = transfer.files
-    input.dispatchEvent(new Event("change", { bubbles: true }))
-  })()`)
-
-const selectChip = (page, label) =>
-  page.evaluate(`(() => {
-    const chip = [...document.querySelectorAll(".version-chip")].find(
-      (candidate) => candidate.getAttribute("aria-label") === ${JSON.stringify(label)}
-    )
-    if (!chip) throw new Error("version chip not found: ${label}")
-    chip.click()
-  })()`)
-
 function startModelStub() {
   const requests = []
   const payload = JSON.stringify(GENERATED_WIDGET)
@@ -429,11 +378,6 @@ async function fetchSnapshot(baseUrl, slotId, family) {
   assert.equal(body.slotId, slotId)
   assert.equal(body.family, family)
   return body.image
-}
-
-function stripDataUrl(src) {
-  assert.match(src, /^data:image\/png;base64,/, "workbench preview must be a base64 PNG")
-  return src.slice("data:image/png;base64,".length)
 }
 
 export { fetchServerState }
@@ -812,6 +756,203 @@ async function main() {
     await waitFor(page, "back to list on mobile", "document.getElementById('radial-stage').hidden")
     assert.equal((await pageState(page)).overflow, 0)
     assert.equal(page.pageErrors.length, 0, "the walkthrough must not throw page errors")
+
+    console.log(
+      "smoke: phase 10 — editor size switching covers extraLarge and disables it for legacy packs"
+    )
+    await page.setViewport(1280, 900)
+    await waitFor(page, "desktop restored", "window.innerWidth === 1280")
+    const uploadWideOnly = {
+      protocol: 1,
+      id: "smoke-wide-only",
+      name: "冒烟横幅",
+      views: {
+        extraLarge:
+          '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 712 360"><rect width="712" height="360" fill="#1b2440"/><text x="28" y="70" font-family="sans-serif" font-size="44" font-weight="700" fill="#f4f7ff">{{title}}</text></svg>'
+      },
+      defaults: { title: "横向横幅" }
+    }
+    const beforeWideUpload = await fetchServerState(server.url)
+    const wideJson = JSON.stringify(uploadWideOnly, null, 2)
+    await uploadFile(page, "#upload-input", "smoke-wide-only.json", wideJson)
+    await waitFor(
+      page,
+      "wide-only draft preview",
+      "document.getElementById('draft-meta').innerText.includes('冒烟横幅') && document.getElementById('preview-image').naturalWidth === 1424"
+    )
+    assert.deepStrictEqual(
+      await fetchServerState(server.url),
+      beforeWideUpload,
+      "the wide-only draft must not be persisted before saving"
+    )
+    state = await pageState(page)
+    assert.equal(state.previewWidth, 1424)
+    assert.equal(state.previewHeight, 720)
+    assert.ok(state.familyButtons.extraLarge, "the 特大号 segment must exist")
+    assert.equal(state.familyButtons.extraLarge.pressed, true)
+    assert.equal(
+      state.familyButtons.small.disabled,
+      true,
+      "legacy sizes must stay disabled for extraLarge-only packs"
+    )
+    assert.equal(state.familyButtons.large.disabled, true)
+    await click(page, "#save-version-button")
+    await waitFor(
+      page,
+      "wide-only saved",
+      "document.querySelectorAll('.version-chip').length === 4"
+    )
+    const serverAfterWideSave = await fetchServerState(server.url)
+    assert.equal(serverAfterWideSave.library.widgets.at(-1).widget.id, "smoke-wide-only")
+
+    const widePreviewPng = stripDataUrl((await pageState(page)).previewSrc)
+    await fill(page, "#slot-input", "wide-screen")
+    await click(page, "#create-slot-button")
+    await waitFor(
+      page,
+      "wide slot created",
+      "[...document.querySelectorAll('.slot-item')].some((item) => item.innerText.includes('wide-screen') && item.innerText.includes('特大号'))"
+    )
+    await click(page, "#apply-slot-button")
+    await waitFor(
+      page,
+      "wide slot applied",
+      `document.getElementById('slot-notice').textContent.includes(${JSON.stringify(SLOT_NOTICE)})`
+    )
+    const wideSnapshotPng = await fetchSnapshot(server.url, "wide-screen", "extraLarge")
+    assert.match(wideSnapshotPng, /^iVBORw0KGgo/)
+    assert.equal(
+      wideSnapshotPng,
+      widePreviewPng,
+      "extraLarge device snapshot must match the workbench preview bytes"
+    )
+    const serverWideState = await fetchServerState(server.url)
+    const wideSlot = serverWideState.slots.slots.find((slot) => slot.id === "wide-screen")
+    assert.equal(wideSlot.family, "extraLarge")
+    assert.equal(wideSlot.revision, 2)
+    assert.deepEqual(wideSlot.params, uploadWideOnly.defaults)
+
+    await selectChip(page, "暮色 版本 1")
+    await waitFor(
+      page,
+      "dusk reselected with four sizes",
+      "[...document.querySelectorAll('.segment')].filter((button) => !button.disabled).length === 4"
+    )
+    await clickSegment(page, "extraLarge")
+    await waitFor(
+      page,
+      "extraLarge preview shown",
+      "document.getElementById('preview-image').naturalWidth === 1424"
+    )
+    state = await pageState(page)
+    assert.equal(state.familyButtons.extraLarge.pressed, true)
+    assert.equal(state.overflow, 0, "the extraLarge editor preview must fit the desktop layout")
+    await fill(page, ".param-input", "SMOKE XL 42")
+    await click(page, "#preview-button")
+    await waitFor(
+      page,
+      "extraLarge preview rerendered",
+      "document.getElementById('preview-image').naturalWidth === 1424"
+    )
+    const duskExtraLargePng = stripDataUrl((await pageState(page)).previewSrc)
+    const directExtraLarge = await fetch(`${server.url}/api/v1/preview`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${tokens.admin}`,
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify({
+        widget: duskExample,
+        family: "extraLarge",
+        params: { title: "SMOKE XL 42" }
+      })
+    })
+    assert.equal(directExtraLarge.status, 200)
+    assert.equal(
+      (await directExtraLarge.json()).image,
+      duskExtraLargePng,
+      "the extraLarge studio preview must match a direct HTTP preview byte for byte"
+    )
+    await page.screenshot(path.join(screensDir, "desktop-extra-large.png"))
+
+    console.log(
+      "smoke: phase 11 — the legacy three-size pack keeps the fourth size disabled and 320px editor stays usable"
+    )
+    await selectChip(page, "冒烟横幅 版本 1")
+    await waitFor(
+      page,
+      "wide-only reselected",
+      "document.getElementById('preview-image').naturalWidth === 1424"
+    )
+    await selectChip(page, "暮色 版本 1")
+    await waitFor(
+      page,
+      "dusk reselected keeps extraLarge view",
+      "document.getElementById('preview-image').naturalWidth === 1424"
+    )
+    await clickSegment(page, "medium")
+    await waitFor(
+      page,
+      "dusk medium preview shown",
+      "document.getElementById('preview-image').naturalWidth === 688"
+    )
+    const duskSegmentStates = await page.evaluate(
+      "[...document.querySelectorAll('.segment')].map((b) => ({ family: b.dataset.family, disabled: b.disabled }))"
+    )
+    assert.deepEqual(
+      duskSegmentStates.filter((segment) => segment.disabled),
+      [],
+      "the four-view pack must keep every size enabled"
+    )
+    await page.setViewport(320, 844)
+    await waitFor(page, "mobile editor layout", "window.innerWidth === 320")
+    const editorMobile = await pageState(page)
+    assert.ok(
+      editorMobile.overflow <= 0,
+      `320px editor must not overflow horizontally (scrollWidth delta ${editorMobile.overflow})`
+    )
+    assert.equal(editorMobile.familyButtons.medium.pressed, true)
+    assert.equal(editorMobile.familyButtons.extraLarge.disabled, false)
+    const segments = await page.evaluate(
+      "[...document.querySelectorAll('.segment')].map((button) => ({ family: button.dataset.family, right: button.getBoundingClientRect().right, disabled: button.disabled }))"
+    )
+    for (const segment of segments) {
+      assert.ok(
+        segment.right <= 320,
+        `segment ${segment.family} must stay inside the 320px viewport (right=${segment.right})`
+      )
+    }
+    const legacyPack = {
+      protocol: 1,
+      id: "smoke-legacy-pack",
+      name: "冒烟旧包",
+      views: {
+        small:
+          '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 160"><rect width="160" height="160" fill="#234"/></svg>',
+        medium:
+          '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 344 160"><rect width="344" height="160" fill="#345"/></svg>',
+        large:
+          '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 344 360"><rect width="344" height="360" fill="#456"/></svg>'
+      },
+      defaults: { title: "旧三尺寸" }
+    }
+    await uploadFile(page, "#upload-input", "smoke-legacy-pack.json", JSON.stringify(legacyPack))
+    await waitFor(
+      page,
+      "legacy pack draft preview",
+      "document.getElementById('draft-meta').innerText.includes('冒烟旧包')"
+    )
+    const legacySegments = await page.evaluate(
+      "[...document.querySelectorAll('.segment')].map((b) => ({ family: b.dataset.family, disabled: b.disabled }))"
+    )
+    const extraLargeSegment = legacySegments.find((segment) => segment.family === "extraLarge")
+    assert.ok(extraLargeSegment, "the 特大号 segment must exist for legacy packs")
+    assert.equal(
+      extraLargeSegment.disabled,
+      true,
+      "the 特大号 segment must stay disabled for a legacy three-size pack"
+    )
+    await page.screenshot(path.join(screensDir, "mobile-editor-sizes.png"))
 
     console.log("smoke: passed — server, stub and browser will be cleaned up")
   } finally {

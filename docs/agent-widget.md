@@ -18,7 +18,7 @@ const fs = require('node:fs')
 fs.writeFileSync(
   '.env.local',
   ['ADMIN_TOKEN=' + randomBytes(32).toString('hex'), 'AGENT_TOKEN=' + randomBytes(32).toString('hex'), 'DEVICE_TOKEN=' + randomBytes(32).toString('hex')].join('\n') + '\n',
-  { mode: 0o600 }
+  { flag: 'wx', mode: 0o600 }
 )
 "
 
@@ -29,7 +29,7 @@ set +a
 npm start
 ```
 
-令牌只在当前 shell 会话中有效：直接 `export` 过的令牌在关闭终端后就没了。要在另一个终端启动或重启服务，先在新终端里执行同样的 `set -a; . ./.env.local; set +a` 再 `npm start`，不要重复生成令牌（否则旧令牌会失效，已配置的脚本和网页会话都要重新填写）。以上命令在 macOS 和 Linux 的 bash/zsh 可直接照做；Windows 请在 Git Bash 或 WSL 里执行。生成命令本身不产生任何输出，令牌值只落在 `.env.local` 里；不要把生成好的令牌值手动粘贴进终端命令，避免留在 shell history。`.env.local` 已被 `.gitignore` 忽略（`.env.*`），不会进入提交。
+令牌只在当前 shell 会话中有效：直接 `export` 过的令牌在关闭终端后就没了。要在另一个终端启动或重启服务，先在新终端里执行同样的 `set -a; . ./.env.local; set +a` 再 `npm start`，不要重复生成令牌（否则旧令牌会失效，已配置的脚本和网页会话都要重新填写）。以上命令在 macOS 和 Linux 的 bash/zsh 可直接照做；Windows 请在 Git Bash 或 WSL 里执行。生成命令本身不产生任何输出，令牌值只落在 `.env.local` 里；不要把生成好的令牌值手动粘贴进终端命令，避免留在 shell history。`.env.local` 已被 `.gitignore` 忽略（`.env.*`），不会进入提交。写入用 `flag: 'wx'`：首次创建成功；`.env.local` 已存在时会拒绝并保留原文件，避免覆盖已有令牌让旧会话失效。要重新生成，先手动删除 `.env.local` 再执行同一命令。
 
 `npm start` 即 `node server/index.mjs`，默认监听 `127.0.0.1:3000`（回环地址，仅本机可访问）。可用 `PORT` 和 `HOST` 环境变量覆盖，数据目录由 `DATA_DIR` 指定（默认 `data`，相对当前工作目录）。服务启动成功会打印 `server: listening on http://127.0.0.1:3000`。
 
@@ -51,7 +51,22 @@ npm start
 
 ## 导入示例作品
 
-依次导入 `examples/dusk.json`（暮色）和 `examples/night-run.json`（夜跑记录），每次导入后都点「存为新版本」。两件作品都有小、中、大三种尺寸。试着把暮色的 `time` 改为另一个日落时间，再点「试画」。
+依次导入 `examples/dusk.json`（暮色）和 `examples/night-run.json`（夜跑记录），每次导入后都点「存为新版本」。两件作品都有小、中、大和特大号四种尺寸。试着把暮色的 `time` 改为另一个日落时间，再点「试画」；也可以切到「特大号」看横向构图。
+
+只有特大号视图的作品也能单独入库和使用：编辑器只会显示可用的尺寸，旧作品不会出现假的特大号按钮。
+
+各尺寸对应的设计画布与导出 PNG：
+
+| 视图 | 设计尺寸 | SVG `viewBox` | 导出 PNG |
+| --- | --- | --- | --- |
+| `small` | 160×160 | `0 0 160 160` | 320×320 |
+| `medium` | 344×160 | `0 0 344 160` | 688×320 |
+| `large` | 344×360 | `0 0 344 360` | 688×720 |
+| `extraLarge` | 712×360 | `0 0 712 360` | 1424×720 |
+
+iPad 支持横向的特大号小组件（`extraLarge`）。本项目采用 712×360 的设计画布，导出 1424×720 像素的 PNG。这是项目约定，不是设备的实际尺寸。旧作品无需补齐特大号视图，原有槽位可继续使用。完整的 SVG 安全规则见 `protocol/GUIDE.md`。
+
+浏览器走查用 `npm run browser-smoke` 复跑：脚本会用本地临时数据和隔离令牌启动真实服务与 Chromium，覆盖空库、上传、草稿不入库、生成替身、试画、槽位切换、设备快照字节一致、特大号预览 1424×720、旧三尺寸禁用特大号按钮，以及桌面和 320px 无横向溢出，截图保存在 `.tmp/browser-smoke-screens/`。
 
 暮色默认参数为 `title: "暮色"`、`subtitle: "今日日落"`、`time: "18:42"`；夜跑记录默认参数为 `title: "夜跑记录"`、`metric: "本周跑量"`、`value: "12.8 km"`。
 
@@ -105,6 +120,8 @@ curl -H "Authorization: Bearer $DEVICE_TOKEN" \
      "http://127.0.0.1:3000/api/v1/slots/home-1/snapshot?family=medium"
 # => {"protocol":1,"slotId":"home-1","revision":1,"family":"medium","image":"iVBORw0KGgo…"}
 ```
+
+特大号槽位用 `family=extraLarge`，返回 1424×720 的 PNG（见上面的尺寸表）。
 
 ## 回退版本
 
