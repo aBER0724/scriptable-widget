@@ -13,6 +13,7 @@ const COPY = {
   invalidSnapshot: "快照无效，请重新同步。",
   notConfigured: "请先在 Scriptable 中运行脚本，连接工作台。",
   familyMismatch: "尺寸不符，请在工作台将槽位尺寸改为小组件的尺寸。",
+  portraitUnsupported: "当前 Scriptable 版本不支持特大号竖屏，请升级到 iOS/iPadOS 27+ 的最新版本。",
   authFailed: "令牌无效或权限不足，请核对令牌。"
 }
 
@@ -28,6 +29,12 @@ const FAMILY_SPECS = {
   small: { designWidth: 160, designHeight: 160, pixelWidth: 320, pixelHeight: 320 },
   medium: { designWidth: 344, designHeight: 160, pixelWidth: 688, pixelHeight: 320 },
   large: { designWidth: 344, designHeight: 360, pixelWidth: 688, pixelHeight: 720 },
+  extraLargePortrait: {
+    designWidth: 360,
+    designHeight: 712,
+    pixelWidth: 720,
+    pixelHeight: 1424
+  },
   extraLarge: { designWidth: 712, designHeight: 360, pixelWidth: 1424, pixelHeight: 720 }
 }
 
@@ -555,6 +562,11 @@ async function presentPreview(widget, family) {
   if (family === "small") await widget.presentSmall()
   else if (family === "large") await widget.presentLarge()
   else if (family === "extraLarge") await widget.presentExtraLarge()
+  else if (
+    family === "extraLargePortrait" &&
+    typeof widget.presentExtraLargePortrait === "function"
+  )
+    await widget.presentExtraLargePortrait()
   else await widget.presentMedium()
 }
 
@@ -635,6 +647,17 @@ async function main() {
     return
   }
 
+  const widget = createWidgetBase()
+  if (family === "extraLargePortrait" && typeof widget.presentExtraLargePortrait !== "function") {
+    renderErrorState(widget, { title: COPY.portraitUnsupported, detail: null }, null, slot, null, {
+      canRefresh: false,
+      openConfigUrl: false
+    })
+    Script.setWidget(widget)
+    Script.complete()
+    return
+  }
+
   const context = {
     service: server,
     identity: hashString(token),
@@ -671,7 +694,6 @@ async function main() {
     )
   }
 
-  const widget = createWidgetBase()
   if (snapshot) {
     let cacheWriteFailed = false
     if (fm && location) {
