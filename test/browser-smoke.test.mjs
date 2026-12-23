@@ -107,3 +107,35 @@ test("browser smoke compares the real server library and slots around draft acti
     "the standalone preview run must happen against a bound slot"
   )
 })
+
+test("browser smoke waits on real DOM events instead of page-side polling", () => {
+  const script = readRepoFile("../scripts/browser-smoke.mjs")
+  assert.match(script, /new MutationObserver\(check\)/)
+  assert.match(script, /addEventListener\("load", check, true\)/)
+  assert.doesNotMatch(script, /setTimeout\(check/)
+})
+
+test("browser smoke handles spawn errors and unready chromium with bounded waits", () => {
+  const script = readRepoFile("../scripts/browser-smoke.mjs")
+  assert.match(script, /child\.on\("error"/)
+  assert.match(script, /was not ready within/)
+  assert.match(script, /CHROME_PATH/)
+})
+
+test("browser smoke uploads against the bound slot and compares full raw server state", () => {
+  const script = readRepoFile("../scripts/browser-smoke.mjs")
+  const slotCreate = script.indexOf('"#create-slot-button"')
+  const nightUpload = script.lastIndexOf('"night-run.json"')
+  assert.ok(slotCreate > -1)
+  assert.ok(nightUpload > slotCreate, "night-run upload must happen against the bound slot")
+  assert.match(script, /library:\s*await widgetsRes\.json\(\)/)
+  assert.match(script, /slots:\s*await slotsRes\.json\(\)/)
+  assert.match(script, /revision: 2/)
+  assert.match(script, /revision: 3/)
+  const unsavedComparisons = [...script.matchAll(/deepStrictEqual\(\s*await fetchServerState\(/g)]
+    .length
+  assert.ok(
+    unsavedComparisons >= 3,
+    `each draft action must deep-compare the full raw server state (found ${unsavedComparisons})`
+  )
+})

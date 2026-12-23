@@ -50,7 +50,7 @@ const CHROME_CANDIDATES = [
 
 function findChromeBinary() {
   const fromPath = (process.env.CHROME_PATH ?? "").trim()
-  if (fromPath !== "" && fs.existsSync(fromPath)) return fromPath
+  if (fromPath !== "") return fromPath
   const found = []
   for (const base of CHROME_CANDIDATES) {
     if (!fs.existsSync(base)) continue
@@ -76,22 +76,13 @@ function findChromeBinary() {
 }
 
 function reserveFreePort() {
-  return new Promise((resolve, reject) => {
+  return new Promise((resolve) => {
     const probe = net.createServer()
-    probe.once("error", reject)
+    probe.once("error", () => resolve(null))
     probe.listen(0, "127.0.0.1", () => {
       const { port } = probe.address()
       probe.close(() => resolve(port))
     })
-  })
-}
-
-function rejectionAfter(ms, label) {
-  return new Promise((resolve) => {
-    const timer = setTimeout(() => {
-      resolve({ timeout: true, label })
-    }, ms)
-    timer.unref?.()
   })
 }
 
@@ -111,13 +102,24 @@ function launchChromium(port) {
     ],
     { stdio: ["ignore", "ignore", "pipe"] }
   )
-  const ready = new Promise((resolve, reject) => {
-    child.stderr.on("data", (chunk) => {
-      const match = /DevTools listening on (ws:\/\/127\.0\.0\.1:\d+)/.exec(String(chunk))
-      if (match) resolve(match[1])
+  const ready = new Promise((resolve) => {
+    const notReady = (error) => resolve({ error })
+    child.on("error", (error) => {
+      notReady(new Error(`Chromium spawn failed: ${error.message}`))
     })
     child.once("exit", (code) => {
-      reject(new Error(`Chromium exited early with code ${code}`))
+      notReady(new Error(`Chromium exited early with code ${code}`))
+    })
+    const timer = setTimeout(() => {
+      notReady(new Error(`Chromium DevTools endpoint on port ${port} was not ready within 20000ms`))
+    }, 20000)
+    timer.unref?.()
+    child.stderr.on("data", (chunk) => {
+      const match = /DevTools listening on (ws:\/\/127\.0\.0\.1:\d+)/.exec(String(chunk))
+      if (match) {
+        clearTimeout(timer)
+        resolve({ ws: match[1] })
+      }
     })
   })
   return { child, ready }
@@ -202,17 +204,22 @@ class CdpPage {
       const handlers = this.events.get(method) ?? []
       this.events.set(method, [...handlers, handler])
     })
-    const timeout = rejectionAfter(timeoutMs, `CDP event ${method}`)
+    const timeout = new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        resolve({ timeout: true, label: `CDP event ${method}` })
+      }, timeoutMs)
+      timer.unref?.()
+    })
     return Promise.race([event, timeout, this.closedAbort]).then((outcome) => {
       const handlers = this.events.get(method) ?? []
       this.events.set(
         method,
         handlers.filter((item) => item !== handler)
       )
-      if (outcome && outcome.timeout) {
-        throw new Error(`CDP event ${method} timed out after ${timeoutMs}ms`)
+      if (outcome.timeout) {
+        throw new Error(`${outcome.label} timed out after ${timeoutMs}ms`)
       }
-      if (outcome && outcome.closed) {
+      if (outcome.closed) {
         throw new Error(`CDP event ${method} aborted: connection closed`)
       }
       return outcome
@@ -268,22 +275,46 @@ class CdpPage {
 
 function waitFor(page, label, expression, timeoutMs = 20000) {
   const bounded = `new Promise((resolve, reject) => {
-    const started = Date.now()
-    const check = () => {
-      let value = false
-      try { value = Boolean(${expression}) } catch { value = false }
-      if (value) { resolve(true); return }
-      if (Date.now() - started > ${timeoutMs}) { reject(new Error(${JSON.stringify(label)})); return }
-      setTimeout(check, 120)
+    const timeout = setTimeout(() => reject(new Error(${JSON.stringify(label)})), ${timeoutMs})
+    const settle = () => {
+      clearTimeout(timeout)
+      observer.disconnect()
+      document.removeEventListener("load", check, true)
+      document.removeEventListener("error", check, true)
+      window.removeEventListener("resize", check)
+      resolve(true)
     }
+    const fail = (error) => {
+      clearTimeout(timeout)
+      observer.disconnect()
+      reject(error)
+    }
+    const check = () => {
+      try {
+        const value = ${expression}
+        if (value) settle()
+      } catch (error) {
+        fail(error)
+      }
+    }
+    const observer = new MutationObserver(check)
+    observer.observe(document.documentElement, { childList: true, subtree: true, attributes: true })
+    document.addEventListener("load", check, true)
+    document.addEventListener("error", check, true)
+    window.addEventListener("resize", check)
     check()
   })`
-  const timeout = rejectionAfter(timeoutMs + 10000, `${label} (browser stopped responding)`)
+  const timeout = new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      resolve({ timeout: true, label: `${label} (browser stopped responding)` })
+    }, timeoutMs + 10000)
+    timer.unref?.()
+  })
   const pending = page.evaluate(bounded)
   pending.catch(() => undefined)
   return Promise.race([pending, timeout]).then((outcome) => {
     if (outcome && outcome.timeout) {
-      throw new Error(`timed out waiting for ${outcome.label} and the page eval never returned`)
+      throw new Error(`timed out waiting for ${outcome.label}`)
     }
   })
 }
@@ -384,18 +415,7 @@ async function fetchServerState(baseUrl) {
   ])
   assert.equal(widgetsRes.status, 200, "admin library request must succeed")
   assert.equal(slotsRes.status, 200, "admin slots request must succeed")
-  const widgets = await widgetsRes.json()
-  const slots = await slotsRes.json()
-  return {
-    widgets: widgets.widgets.map((entry) => [entry.widget.id, entry.version, entry.widget.name]),
-    slots: slots.slots.map((slot) => [slot.id, slot.widgetId, slot.version, slot.family]),
-    revisions: slots.slots.map((slot) => slot.revision)
-  }
-}
-
-function assertServerState(actual, label, expectedWidgets, expectedSlots) {
-  assert.deepEqual(actual.widgets, expectedWidgets, `${label}: server library must match`)
-  assert.deepEqual(actual.slots, expectedSlots, `${label}: server slots must match`)
+  return { library: await widgetsRes.json(), slots: await slotsRes.json() }
 }
 
 async function fetchSnapshot(baseUrl, slotId, family) {
@@ -419,6 +439,10 @@ async function main() {
   fs.rmSync(screensDir, { recursive: true, force: true })
   fs.mkdirSync(screensDir, { recursive: true })
   fs.mkdirSync(dataDir, { recursive: true })
+  const duskExample = JSON.parse(fs.readFileSync(path.join(examplesDir, "dusk.json"), "utf8"))
+  const nightRunExample = JSON.parse(
+    fs.readFileSync(path.join(examplesDir, "night-run.json"), "utf8")
+  )
 
   let stub = null
   let browser = null
@@ -427,9 +451,11 @@ async function main() {
   try {
     stub = await startModelStub()
     const debugPort = await reserveFreePort()
+    assert.ok(debugPort, "a free debug port must be available")
     const chromium = launchChromium(debugPort)
     browser = chromium.child
-    const browserWs = await chromium.ready
+    const readiness = await chromium.ready
+    if (readiness.error) throw readiness.error
     const newTarget = await fetch(`http://127.0.0.1:${debugPort}/json/new?about:blank`, {
       method: "PUT"
     }).then((response) => {
@@ -439,7 +465,7 @@ async function main() {
     page = new CdpPage(newTarget.webSocketDebuggerUrl)
     await page.connect()
     await page.start()
-    console.log(`smoke: chromium ready via ${browserWs} (pid ${browser.pid})`)
+    console.log(`smoke: chromium ready via ${readiness.ws} (pid ${browser.pid})`)
 
     server = await startServer({
       port: 0,
@@ -470,9 +496,11 @@ async function main() {
     assert.equal(state.chips.length, 0, "library must start empty")
     assert.ok(state.emptyText.includes("还没有作品。上传作品包，或让 Agent 生成草稿。"))
     assert.equal(state.overflow, 0, "desktop empty library must not overflow horizontally")
-    assertServerState(await fetchServerState(server.url), "empty library", [], [])
+    const serverEmpty = await fetchServerState(server.url)
+    assert.deepStrictEqual(serverEmpty, { library: { widgets: [] }, slots: { slots: [] } })
 
-    console.log("smoke: phase 2 — upload dusk and night-run against the live slot-less server")
+    console.log("smoke: phase 2 — upload dusk, keep it as an unsaved draft, then save")
+    const beforeDuskUpload = await fetchServerState(server.url)
     await uploadFile(
       page,
       "#upload-input",
@@ -486,50 +514,20 @@ async function main() {
     )
     state = await pageState(page)
     assert.equal(state.chips.length, 0, "uploads must stay local drafts before saving")
-    assertServerState(
+    assert.deepStrictEqual(
       await fetchServerState(server.url),
-      "dusk draft (must not be persisted before saving)",
-      [],
-      []
+      beforeDuskUpload,
+      "the uploaded dusk draft must not be persisted before saving"
     )
     await click(page, "#save-version-button")
     await waitFor(page, "dusk saved", "document.querySelectorAll('.version-chip').length === 1")
-    assertServerState(await fetchServerState(server.url), "dusk saved", [["dusk", 1, "暮色"]], [])
+    const serverAfterDuskSave = await fetchServerState(server.url)
+    assert.deepStrictEqual(serverAfterDuskSave, {
+      library: { widgets: [{ widget: duskExample, version: 1 }] },
+      slots: { slots: [] }
+    })
 
-    await uploadFile(
-      page,
-      "#upload-input",
-      "night-run.json",
-      fs.readFileSync(path.join(examplesDir, "night-run.json"), "utf8")
-    )
-    await waitFor(
-      page,
-      "night-run draft preview",
-      "document.getElementById('draft-meta').innerText.includes('夜跑记录')"
-    )
-    await click(page, "#save-version-button")
-    await waitFor(
-      page,
-      "night-run saved",
-      "document.querySelectorAll('.version-chip').length === 2"
-    )
-    state = await pageState(page)
-    assert.deepEqual(
-      state.chips,
-      ["暮色 版本 1", "夜跑记录 版本 1"],
-      "library chips must list saved versions in library order"
-    )
-    assertServerState(
-      await fetchServerState(server.url),
-      "night-run saved",
-      [
-        ["dusk", 1, "暮色"],
-        ["night-run", 1, "夜跑记录"]
-      ],
-      []
-    )
-
-    console.log("smoke: phase 3 — bind home-1 to dusk v1 before any further draft actions")
+    console.log("smoke: phase 3 — bind home-1 to dusk v1 through the UI")
     await selectChip(page, "暮色 版本 1")
     await waitFor(
       page,
@@ -549,19 +547,82 @@ async function main() {
       "slot apply notice",
       `document.getElementById('slot-notice').textContent.includes(${JSON.stringify(SLOT_NOTICE)})`
     )
-    const boundState = await fetchServerState(server.url)
-    assertServerState(
-      boundState,
-      "slot bound to dusk v1",
-      [
-        ["dusk", 1, "暮色"],
-        ["night-run", 1, "夜跑记录"]
-      ],
-      [["home-1", "dusk", 1, "medium"]]
-    )
-    assert.ok(boundState.revisions.every((revision) => Number.isInteger(revision) && revision >= 1))
+    const serverAfterBind = await fetchServerState(server.url)
+    assert.deepStrictEqual(serverAfterBind, {
+      library: { widgets: [{ widget: duskExample, version: 1 }] },
+      slots: {
+        slots: [
+          {
+            id: "home-1",
+            widgetId: "dusk",
+            version: 1,
+            family: "medium",
+            params: duskExample.defaults,
+            revision: 2
+          }
+        ]
+      }
+    })
 
-    console.log("smoke: phase 4 — generate a draft through the local model stub without persisting")
+    console.log(
+      "smoke: phase 4 — upload night-run against the bound slot and compare full state while unsaved"
+    )
+    const beforeNightUpload = await fetchServerState(server.url)
+    await uploadFile(
+      page,
+      "#upload-input",
+      "night-run.json",
+      fs.readFileSync(path.join(examplesDir, "night-run.json"), "utf8")
+    )
+    await waitFor(
+      page,
+      "night-run draft preview",
+      "document.getElementById('draft-meta').innerText.includes('夜跑记录') && document.getElementById('preview-image').naturalWidth === 688"
+    )
+    const serverAfterNightDraft = await fetchServerState(server.url)
+    assert.deepStrictEqual(
+      serverAfterNightDraft,
+      beforeNightUpload,
+      "the night-run draft must not change the bound server state before saving"
+    )
+    state = await pageState(page)
+    assert.equal(state.chips.length, 1, "the unsaved night-run draft must not add a chip")
+    await click(page, "#save-version-button")
+    await waitFor(
+      page,
+      "night-run saved",
+      "document.querySelectorAll('.version-chip').length === 2"
+    )
+    state = await pageState(page)
+    assert.deepStrictEqual(
+      state.chips,
+      ["暮色 版本 1", "夜跑记录 版本 1"],
+      "library chips must list saved versions in library order"
+    )
+    const serverAfterNightSave = await fetchServerState(server.url)
+    assert.deepStrictEqual(serverAfterNightSave, {
+      library: {
+        widgets: [
+          { widget: duskExample, version: 1 },
+          { widget: nightRunExample, version: 1 }
+        ]
+      },
+      slots: {
+        slots: [
+          {
+            id: "home-1",
+            widgetId: "dusk",
+            version: 1,
+            family: "medium",
+            params: duskExample.defaults,
+            revision: 2
+          }
+        ]
+      }
+    })
+
+    console.log("smoke: phase 5 — generate a draft through the local model stub without persisting")
+    const beforeGenerate = await fetchServerState(server.url)
     await fill(page, "#agent-prompt", "画一张冒烟测试用的日落卡片")
     await click(page, "#generate-button")
     await waitFor(
@@ -573,11 +634,10 @@ async function main() {
     assert.equal(stub.requests.length, 1, "model stub must receive exactly one request")
     assert.ok(stub.requests[0].path.startsWith("/v1/chat/completions"))
     assert.equal(state.chips.length, 2, "generated drafts must not enter the library")
-    assertServerState(
+    assert.deepStrictEqual(
       await fetchServerState(server.url),
-      "generated draft (must leave persisted library and slots untouched)",
-      boundState.widgets,
-      boundState.slots
+      beforeGenerate,
+      "generation must leave the persisted library and slots untouched"
     )
     await click(page, "#save-version-button")
     await waitFor(
@@ -585,19 +645,30 @@ async function main() {
       "generated version saved",
       "document.querySelectorAll('.version-chip').length === 3"
     )
-    const generatedState = await fetchServerState(server.url)
-    assertServerState(
-      generatedState,
-      "generated version saved",
-      [
-        ["dusk", 1, "暮色"],
-        ["night-run", 1, "夜跑记录"],
-        ["smoke-generated", 1, "替身草稿"]
-      ],
-      [["home-1", "dusk", 1, "medium"]]
-    )
+    const serverAfterGenerateSave = await fetchServerState(server.url)
+    assert.deepStrictEqual(serverAfterGenerateSave, {
+      library: {
+        widgets: [
+          { widget: duskExample, version: 1 },
+          { widget: nightRunExample, version: 1 },
+          { widget: GENERATED_WIDGET, version: 1 }
+        ]
+      },
+      slots: {
+        slots: [
+          {
+            id: "home-1",
+            widgetId: "dusk",
+            version: 1,
+            family: "medium",
+            params: duskExample.defaults,
+            revision: 2
+          }
+        ]
+      }
+    })
 
-    console.log("smoke: phase 5 — standalone preview run against the bound slot")
+    console.log("smoke: phase 6 — standalone preview run against the bound slot")
     await selectChip(page, "暮色 版本 1")
     await waitFor(
       page,
@@ -606,11 +677,8 @@ async function main() {
     )
     state = await pageState(page)
     const previewBefore = stripDataUrl(state.previewSrc)
-    await page.evaluate(`(() => {
-      const field = document.querySelector(".param-input")
-      field.value = "试画新标题"
-      field.dispatchEvent(new Event("input", { bubbles: true }))
-    })()`)
+    const beforePreview = await fetchServerState(server.url)
+    await fill(page, ".param-input", "试画新标题")
     await click(page, "#preview-button")
     await waitFor(
       page,
@@ -624,14 +692,13 @@ async function main() {
       previewBefore,
       "the standalone preview must reflect the edited parameter"
     )
-    assertServerState(
+    assert.deepStrictEqual(
       await fetchServerState(server.url),
-      "standalone preview (must leave persisted library and slots untouched)",
-      generatedState.widgets,
-      generatedState.slots
+      beforePreview,
+      "previewing must leave the persisted library and slots untouched"
     )
 
-    console.log("smoke: phase 6 — switch the bound slot and compare snapshot bytes")
+    console.log("smoke: phase 7 — switch the bound slot and compare snapshot bytes")
     await selectChip(page, "夜跑记录 版本 1")
     await waitFor(
       page,
@@ -646,17 +713,28 @@ async function main() {
       "slot switched",
       "document.querySelector('.slot-item').innerText.includes('夜跑记录')"
     )
-    const switchedState = await fetchServerState(server.url)
-    assertServerState(
-      switchedState,
-      "slot switched to night-run",
-      [
-        ["dusk", 1, "暮色"],
-        ["night-run", 1, "夜跑记录"],
-        ["smoke-generated", 1, "替身草稿"]
-      ],
-      [["home-1", "night-run", 1, "medium"]]
-    )
+    const serverAfterSwitch = await fetchServerState(server.url)
+    assert.deepStrictEqual(serverAfterSwitch, {
+      library: {
+        widgets: [
+          { widget: duskExample, version: 1 },
+          { widget: nightRunExample, version: 1 },
+          { widget: GENERATED_WIDGET, version: 1 }
+        ]
+      },
+      slots: {
+        slots: [
+          {
+            id: "home-1",
+            widgetId: "night-run",
+            version: 1,
+            family: "medium",
+            params: nightRunExample.defaults,
+            revision: 3
+          }
+        ]
+      }
+    })
     const snapshotPng = await fetchSnapshot(server.url, "home-1", "medium")
     assert.match(snapshotPng, /^iVBORw0KGgo/)
     assert.equal(
@@ -669,7 +747,7 @@ async function main() {
 
     await page.screenshot(path.join(screensDir, "desktop.png"))
 
-    console.log("smoke: phase 7 — refresh keeps page and server state consistent")
+    console.log("smoke: phase 8 — refresh keeps page and server state consistent")
     const beforeRefresh = await pageState(page)
     await click(page, "#refresh-button")
     await waitFor(
@@ -678,18 +756,17 @@ async function main() {
       "document.getElementById('workspace-loading').hidden && document.querySelectorAll('.version-chip').length === 3"
     )
     state = await pageState(page)
-    assert.deepEqual(state.chips, beforeRefresh.chips)
+    assert.deepStrictEqual(state.chips, beforeRefresh.chips)
     assert.equal(state.slotText, beforeRefresh.slotText)
     assert.equal(state.previewSrc, beforeRefresh.previewSrc)
     assert.equal(state.draft, beforeRefresh.draft)
-    assertServerState(
+    assert.deepStrictEqual(
       await fetchServerState(server.url),
-      "after refresh",
-      switchedState.widgets,
-      switchedState.slots
+      serverAfterSwitch,
+      "refresh must not change the persisted library or slots"
     )
 
-    console.log("smoke: phase 8 — desktop and 320px layouts without horizontal overflow")
+    console.log("smoke: phase 9 — desktop and 320px layouts without horizontal overflow")
     assert.equal(state.overflow, 0, "desktop workspace must not overflow horizontally")
     await click(page, "#library-view-toggle")
     await waitFor(
