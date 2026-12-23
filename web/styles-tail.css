@@ -249,8 +249,6 @@
 }
 .segment {
   min-height: 36px;
-  min-width: 58px;
-  padding: 0 12px;
   border: 0;
   border-radius: 9px;
   background-color: transparent;
@@ -817,5 +815,18 @@
   }
   .radial-world {
     will-change: auto;
+  }
+}
+@media (min-width: 321px) {
+  .segment {
+    min-width: 58px;
+    padding: 0 12px;
+  }
+}
+@media (max-width: 320px) {
+  .segment {
+    flex: 1 1 0;
+    min-width: 0;
+    padding: 0 2px;
   }
 }

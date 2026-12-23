@@ -7,6 +7,18 @@ import path from "node:path"
 import { randomBytes } from "node:crypto"
 import { pathToFileURL } from "node:url"
 import { startServer } from "../server/index.mjs"
+import {
+  SLOT_NOTICE,
+  click,
+  fill,
+  pageState,
+  runExtraLargeScenario,
+  runLegacyMobileScenario,
+  runPortraitScenario,
+  selectChip,
+  stripDataUrl,
+  uploadFile
+} from "./browser-smoke-page.mjs"
 
 const root = path.resolve(import.meta.dirname, "..")
 const examplesDir = path.join(root, "examples")
@@ -15,7 +27,6 @@ const runDir = path.join(root, ".tmp", `browser-smoke-${randomBytes(4).toString(
 const dataDir = path.join(runDir, "data")
 const profileDir = path.join(runDir, "chromium-profile")
 const commandTimeoutMs = 30000
-const SLOT_NOTICE = "槽位已保存，等待手机同步。也可点按小组件同步。"
 const tokens = {
   admin: `smoke-admin-${randomBytes(12).toString("hex")}`,
   agent: `smoke-agent-${randomBytes(12).toString("hex")}`,
@@ -320,66 +331,6 @@ function waitFor(page, label, expression, timeoutMs = 20000) {
   })
 }
 
-async function pageState(page) {
-  return JSON.parse(
-    await page.evaluate(`(() => {
-    const image = document.getElementById("preview-image")
-    const slot = document.querySelector(".slot-item")
-    return JSON.stringify({
-      workspaceHidden: document.getElementById("workspace").hidden,
-      emptyHidden: document.getElementById("library-empty").hidden,
-      emptyText: document.getElementById("library-empty").textContent.trim(),
-      chips: [...document.querySelectorAll(".version-chip")].map((chip) => chip.getAttribute("aria-label")),
-      draft: document.getElementById("draft-meta").innerText.replace(/\\n/g, " | "),
-      previewSrc: image.src,
-      previewWidth: image.naturalWidth,
-      previewHeight: image.naturalHeight,
-      slotText: slot ? slot.innerText.replace(/\\n/g, " | ") : null,
-      slotNotice: document.getElementById("slot-notice").textContent.trim(),
-      radialHidden: document.getElementById("radial-stage").hidden,
-      radialCards: document.querySelectorAll(".radial-card").length,
-      generatingHidden: document.getElementById("generate-loading").hidden,
-      loadingHidden: document.getElementById("workspace-loading").hidden,
-      overflow: document.documentElement.scrollWidth - window.innerWidth
-    })
-  })()`)
-  )
-}
-
-const click = (page, selector) =>
-  page.evaluate(`(() => {
-    const target = document.querySelector(${JSON.stringify(selector)})
-    target.click()
-  })()`)
-
-const fill = (page, selector, value) =>
-  page.evaluate(`(() => {
-    const field = document.querySelector(${JSON.stringify(selector)})
-    field.value = ${JSON.stringify(value)}
-    field.dispatchEvent(new Event("input", { bubbles: true }))
-  })()`)
-
-const uploadFile = (page, selector, fileName, content) =>
-  page.evaluate(`(() => {
-    const input = document.querySelector(${JSON.stringify(selector)})
-    const file = new File([${JSON.stringify(content)}], ${JSON.stringify(fileName)}, {
-      type: "application/json"
-    })
-    const transfer = new DataTransfer()
-    transfer.items.add(file)
-    input.files = transfer.files
-    input.dispatchEvent(new Event("change", { bubbles: true }))
-  })()`)
-
-const selectChip = (page, label) =>
-  page.evaluate(`(() => {
-    const chip = [...document.querySelectorAll(".version-chip")].find(
-      (candidate) => candidate.getAttribute("aria-label") === ${JSON.stringify(label)}
-    )
-    if (!chip) throw new Error("version chip not found: ${label}")
-    chip.click()
-  })()`)
-
 function startModelStub() {
   const requests = []
   const payload = JSON.stringify(GENERATED_WIDGET)
@@ -429,11 +380,6 @@ async function fetchSnapshot(baseUrl, slotId, family) {
   assert.equal(body.slotId, slotId)
   assert.equal(body.family, family)
   return body.image
-}
-
-function stripDataUrl(src) {
-  assert.match(src, /^data:image\/png;base64,/, "workbench preview must be a base64 PNG")
-  return src.slice("data:image/png;base64,".length)
 }
 
 export { fetchServerState }
@@ -812,6 +758,47 @@ async function main() {
     await waitFor(page, "back to list on mobile", "document.getElementById('radial-stage').hidden")
     assert.equal((await pageState(page)).overflow, 0)
     assert.equal(page.pageErrors.length, 0, "the walkthrough must not throw page errors")
+
+    console.log("smoke: phase 10 — landscape extraLarge 712×360 → 1424×720, edit and snapshot")
+    const extraLargeEvidence = await runExtraLargeScenario(page, {
+      waitFor,
+      fetchState: () => fetchServerState(server.url),
+      fetchSnapshot: (slotId, family) => fetchSnapshot(server.url, slotId, family),
+      serverUrl: server.url,
+      adminToken: tokens.admin,
+      screensDir,
+      dusk: duskExample
+    })
+    console.log(
+      "smoke: phase 11 — five-view and legacy selectability, plus 320px controls and guides"
+    )
+    const legacyEvidence = await runLegacyMobileScenario(page, {
+      waitFor,
+      fetchState: () => fetchServerState(server.url),
+      screensDir
+    })
+    console.log(
+      "smoke: phase 12 — portrait extraLargePortrait 360×712 → 720×1424, 320px editor and real-PNG Bento"
+    )
+    const portraitEvidence = await runPortraitScenario(page, {
+      waitFor,
+      fetchState: () => fetchServerState(server.url),
+      fetchSnapshot: (slotId, family) => fetchSnapshot(server.url, slotId, family),
+      serverUrl: server.url,
+      adminToken: tokens.admin,
+      screensDir,
+      dusk: duskExample
+    })
+    assert.equal(page.pageErrors.length, 0, "the full T18b walkthrough must not throw page errors")
+    assert.equal(
+      await page.evaluate("document.documentElement.scrollWidth - window.innerWidth"),
+      0,
+      "the full T18b walkthrough must not overflow horizontally"
+    )
+    fs.writeFileSync(
+      path.join(screensDir, "measurements.json"),
+      `${JSON.stringify({ extraLargeEvidence, legacyEvidence, portraitEvidence }, null, 2)}\n`
+    )
 
     console.log("smoke: passed — server, stub and browser will be cleaned up")
   } finally {

@@ -18,7 +18,7 @@ const fs = require('node:fs')
 fs.writeFileSync(
   '.env.local',
   ['ADMIN_TOKEN=' + randomBytes(32).toString('hex'), 'AGENT_TOKEN=' + randomBytes(32).toString('hex'), 'DEVICE_TOKEN=' + randomBytes(32).toString('hex')].join('\n') + '\n',
-  { mode: 0o600 }
+  { flag: 'wx', mode: 0o600 }
 )
 "
 
@@ -29,7 +29,7 @@ set +a
 npm start
 ```
 
-令牌只在当前 shell 会话中有效：直接 `export` 过的令牌在关闭终端后就没了。要在另一个终端启动或重启服务，先在新终端里执行同样的 `set -a; . ./.env.local; set +a` 再 `npm start`，不要重复生成令牌（否则旧令牌会失效，已配置的脚本和网页会话都要重新填写）。以上命令在 macOS 和 Linux 的 bash/zsh 可直接照做；Windows 请在 Git Bash 或 WSL 里执行。生成命令本身不产生任何输出，令牌值只落在 `.env.local` 里；不要把生成好的令牌值手动粘贴进终端命令，避免留在 shell history。`.env.local` 已被 `.gitignore` 忽略（`.env.*`），不会进入提交。
+令牌只在当前 shell 会话中有效：直接 `export` 过的令牌在关闭终端后就没了。要在另一个终端启动或重启服务，先在新终端里执行同样的 `set -a; . ./.env.local; set +a` 再 `npm start`，不要重复生成令牌（否则旧令牌会失效，已配置的脚本和网页会话都要重新填写）。以上命令在 macOS 和 Linux 的 bash/zsh 可直接照做；Windows 请在 Git Bash 或 WSL 里执行。生成命令本身不产生任何输出，令牌值只落在 `.env.local` 里；不要把生成好的令牌值手动粘贴进终端命令，避免留在 shell history。`.env.local` 已被 `.gitignore` 忽略（`.env.*`），不会进入提交。写入用 `flag: 'wx'`：首次创建成功；`.env.local` 已存在时会拒绝并保留原文件，避免覆盖已有令牌让旧会话失效。要重新生成，先手动删除 `.env.local` 再执行同一命令。
 
 `npm start` 即 `node server/index.mjs`，默认监听 `127.0.0.1:3000`（回环地址，仅本机可访问）。可用 `PORT` 和 `HOST` 环境变量覆盖，数据目录由 `DATA_DIR` 指定（默认 `data`，相对当前工作目录）。服务启动成功会打印 `server: listening on http://127.0.0.1:3000`。
 
@@ -51,7 +51,25 @@ npm start
 
 ## 导入示例作品
 
-依次导入 `examples/dusk.json`（暮色）和 `examples/night-run.json`（夜跑记录），每次导入后都点「存为新版本」。两件作品都有小、中、大三种尺寸。试着把暮色的 `time` 改为另一个日落时间，再点「试画」。
+依次导入 `examples/dusk.json`（暮色）和 `examples/night-run.json`（夜跑记录），每次导入后都点「存为新版本」。两件作品都有小、中、大、竖屏特大号和横向特大号五种尺寸。试着把暮色的 `time` 改为另一个日落时间，再点「试画」；「特大号」用于手机竖屏构图，标有「横向」的「特大号」用于 iPad 横向构图。
+
+只有特大号视图的作品也能单独入库和使用：编辑器只会显示可用的尺寸，旧作品不会出现假的特大号按钮。
+
+各尺寸对应的设计画布与导出 PNG：
+
+| 视图 | 设计尺寸 | SVG `viewBox` | 导出 PNG |
+| --- | --- | --- | --- |
+| `small` | 160×160 | `0 0 160 160` | 320×320 |
+| `medium` | 344×160 | `0 0 344 160` | 688×320 |
+| `large` | 344×360 | `0 0 344 360` | 688×720 |
+| `extraLargePortrait` | 360×712 | `0 0 360 712` | 720×1424 |
+| `extraLarge` | 712×360 | `0 0 712 360` | 1424×720 |
+
+`extraLargePortrait` 是 iPhone 竖屏特大号小组件，使用 360×712 设计画布并导出 720×1424 像素的 PNG。它是 Scriptable 官方视图名，要求 iOS/iPadOS 27 或更新版本的 Scriptable；缺少 `presentExtraLargePortrait` 的旧版会显示「当前 Scriptable 版本不支持特大号竖屏，请升级到 iOS/iPadOS 27+ 的最新版本。」，不会静默回退到其他尺寸。
+
+`extraLarge` 是 iPad 横向特大号小组件，使用 712×360 设计画布并导出 1424×720 像素的 PNG。两种特大号是彼此独立的视图与槽位尺寸，也是项目约定，不是设备的实际尺寸；完整 SVG 安全规则见 `protocol/GUIDE.md`。旧三尺寸作品和只有横版 `extraLarge` 的作品无需补齐竖版视图，原有槽位可继续使用。
+
+浏览器走查用 `npm run browser-smoke` 复跑：脚本会用本地临时数据和隔离令牌启动真实服务与 Chromium，覆盖原九阶段、横纵两种特大号设计画布与调参重画、应用后设备快照 PNG 逐字节一致、仅竖版/仅横版/旧三尺寸可选性、桌面和 320px 控件与安全线/出血线、无横向溢出，以及用真实仅竖版 PNG 检查 Bento 中心完整、比例和相邻实图边缘 4–8 CSS px；截图与 `measurements.json` 保存在 `.tmp/browser-smoke-screens/`。
 
 暮色默认参数为 `title: "暮色"`、`subtitle: "今日日落"`、`time: "18:42"`；夜跑记录默认参数为 `title: "夜跑记录"`、`metric: "本周跑量"`、`value: "12.8 km"`。
 
@@ -106,6 +124,8 @@ curl -H "Authorization: Bearer $DEVICE_TOKEN" \
 # => {"protocol":1,"slotId":"home-1","revision":1,"family":"medium","image":"iVBORw0KGgo…"}
 ```
 
+特大号槽位用 `family=extraLarge` 返回横版 1424×720 PNG；竖屏特大号槽位用 `family=extraLargePortrait` 返回 720×1424 PNG（见上面的尺寸表）。
+
 ## 回退版本
 
 要换回旧版，先选目标槽位，再从作品库选历史版本，重新核对尺寸和参数后点「应用到槽位」。作品可以换回旧版本，槽位修订号仍会递增。切换版本会载入该版本的默认参数，不会恢复当时的槽位参数。
@@ -116,7 +136,7 @@ curl -H "Authorization: Bearer $DEVICE_TOKEN" \
 
 ## 安装 Scriptable 脚本
 
-在 Scriptable 新建脚本，粘贴 `scriptable/AgentWidget.js` 的完整内容并运行。填入设备可访问的 HTTPS 服务根地址（不含 `/api/v1`）和设备令牌，点「保存」写入钥匙串。首次运行若提示填写槽位名，在主屏幕添加与槽位同尺寸的 Scriptable 小组件，选中该脚本，在参数栏填入 `home-1`。
+在 Scriptable 新建脚本，粘贴 `scriptable/AgentWidget.js` 的完整内容并运行。填入设备可访问的 HTTPS 服务根地址（不含 `/api/v1`）和设备令牌，点「保存」写入钥匙串。首次运行若提示填写槽位名，在主屏幕添加与槽位同尺寸的 Scriptable 小组件，选中该脚本，在参数栏填入 `home-1`。手机竖屏特大号需要 iOS/iPadOS 27+ 的 Scriptable，并使用 `extraLargePortrait` 尺寸；旧版会停在明确的不支持提示，不请求快照。iPad 横向特大号使用 `extraLarge` 尺寸。
 
 脚本把服务根地址存入钥匙串键 `agent-widget.server`，设备令牌存入 `agent-widget.token`。生产脚本只接受 `https://` 地址；填入普通 HTTP 会被拒绝。
 
@@ -128,7 +148,7 @@ curl -H "Authorization: Bearer $DEVICE_TOKEN" \
 
 ## Mac 实测状态
 
-本机 Mac 的 Scriptable 1.6.2（build 174）仅在应用内成功预览了测试脚本内嵌的暮色 PNG。尚未添加桌面小组件，也未在该应用中实测网络同步或点按刷新。此结果不代表 iPhone 真机验证通过。
+本机 Mac 的 Scriptable 1.6.2（build 174）仅在应用内成功预览了测试脚本内嵌的暮色 PNG。尚未添加桌面小组件，也未在该应用中实测网络同步或点按刷新。此结果不代表 iPhone 或 iPad 真机验证通过。手机竖屏特大号（`extraLargePortrait`，仅 iOS/iPadOS 27+）在未有对应真机前不宣称已测；浏览器自动化与模拟宿主结果也不替代真机验证。
 
 ## 部署与 HTTPS
 
@@ -178,4 +198,4 @@ npm start
 
 ## 限制
 
-作品只支持静态 SVG，参数只能替换已声明的文字，示例中的时间和跑量不会自动更新。设备收到的是 PNG，不执行作品代码。离线显示需要同一服务、设备令牌、槽位和尺寸下已有可用缓存。尚未实测外部模型或托管部署。
+作品只支持静态 SVG，参数只能替换已声明的文字，示例中的时间和跑量不会自动更新。设备收到的是 PNG，不执行作品代码。离线显示需要同一服务、设备令牌、槽位和尺寸下已有可用缓存。竖屏特大号 `extraLargePortrait` 需要 iOS/iPadOS 27+ 的 Scriptable；真实 iPhone/iPad 尚未实测。尚未实测外部模型或托管部署。
