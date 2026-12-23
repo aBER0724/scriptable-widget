@@ -8,6 +8,7 @@ const EXPECTED_SIZES = {
   small: { width: 320, height: 320 },
   medium: { width: 688, height: 320 },
   large: { width: 688, height: 720 },
+  extraLargePortrait: { width: 720, height: 1424 },
   extraLarge: { width: 1424, height: 720 }
 }
 
@@ -142,12 +143,12 @@ function pixelAt(image, x, y) {
   return [...image.data.subarray(index, index + 4)]
 }
 
-test("examples validate and render eight PNGs at fixed 2x dimensions", () => {
+test("examples validate and render ten PNGs at fixed 2x dimensions", () => {
   const examples = [
     ["dusk", { title: "暮色", subtitle: "今日日落", time: "18:42" }],
     ["night-run", { title: "夜跑记录", metric: "本周跑量", value: "12.8 km" }]
   ]
-  const families = ["small", "medium", "large", "extraLarge"]
+  const families = ["small", "medium", "large", "extraLargePortrait", "extraLarge"]
   const images = new Set()
   for (const [name, defaults] of examples) {
     const widget = loadExample(name)
@@ -165,7 +166,7 @@ test("examples validate and render eight PNGs at fixed 2x dimensions", () => {
       images.add(image)
     }
   }
-  assert.equal(images.size, 8)
+  assert.equal(images.size, 10)
 })
 
 test("renderWidget applies params only as escaped text", () => {
@@ -531,6 +532,72 @@ test("extraLarge renders a 1424x720 canvas with its own composition", () => {
   assert.throws(() => renderWidget(wrongViewBox, "extraLarge"), /viewBox must be/)
   const unknownFamily = { ...widget, views: { tiny: extraLargeSvg } }
   assert.throws(() => validateWidget(unknownFamily), /Invalid widget structure|unsupported family/)
+})
+
+test("extraLargePortrait renders 720x1424 for portrait-only, mixed and legacy packages", () => {
+  const portraitSvg = makeSvg(
+    360,
+    712,
+    `<rect x="-4" y="-4" width="368" height="720" fill="#123456"/><text x="24" y="120" ${FONT} font-size="40">{{label}}</text>`
+  )
+  const widget = makeWidget({ extraLargePortrait: portraitSvg }, { label: "ASCII-A" })
+  assert.equal(validateWidget(widget), widget)
+  const portraitA = renderWidget(widget, "extraLargePortrait")
+  const portraitInfo = pngInfo(portraitA)
+  assert.equal(portraitInfo.width, 720)
+  assert.equal(portraitInfo.height, 1424)
+  assert.notEqual(renderWidget(widget, "extraLargePortrait", { label: "ASCII-B" }), portraitA)
+  assert.equal(renderWidget(widget, "extraLargePortrait", { label: "ASCII-A" }), portraitA)
+  assert.equal(renderWidget(widget, "extraLargePortrait", {}), portraitA)
+  assert.throws(() => renderWidget(widget, "extraLarge"), /Invalid view/)
+  assert.throws(() => renderWidget(widget, "small"), /Invalid view/)
+
+  const mixed = makeWidget(
+    {
+      small: makeSvg(160, 160),
+      medium: makeSvg(344, 160),
+      large: makeSvg(344, 360),
+      extraLargePortrait: portraitSvg,
+      extraLarge: makeSvg(712, 360)
+    },
+    { label: "ASCII-MIX" }
+  )
+  assert.equal(validateWidget(mixed), mixed)
+  const mixedInfo = pngInfo(renderWidget(mixed, "extraLargePortrait"))
+  assert.equal(mixedInfo.width, 720)
+  assert.equal(mixedInfo.height, 1424)
+  const legacyThree = makeWidget(
+    { small: makeSvg(160, 160), medium: makeSvg(344, 160), large: makeSvg(344, 360) },
+    { label: "legacy" }
+  )
+  const legacyFour = makeWidget(
+    {
+      small: makeSvg(160, 160),
+      medium: makeSvg(344, 160),
+      large: makeSvg(344, 360),
+      extraLarge: makeSvg(712, 360)
+    },
+    { label: "legacy-wide" }
+  )
+  assert.equal(validateWidget(legacyThree), legacyThree)
+  assert.equal(validateWidget(legacyFour), legacyFour)
+  assert.equal(pngInfo(renderWidget(legacyFour, "extraLarge")).width, 1424)
+  assert.throws(() => validateWidget({ ...widget, views: { portrait: portraitSvg } }), /Invalid/)
+
+  const wrongViewBox = makeWidget(
+    {
+      extraLargePortrait: portraitSvg.replace('viewBox="0 0 360 712"', 'viewBox="0 0 712 360"')
+    },
+    { label: "ASCII-BAD" }
+  )
+  assert.throws(() => renderWidget(wrongViewBox, "extraLargePortrait"), /viewBox must be/)
+  const unknownPortrait = {
+    ...widget,
+    views: { extraLargePortrait: portraitSvg, extraLargePortrait2: portraitSvg }
+  }
+  assert.throws(() => validateWidget(unknownPortrait), /Invalid widget structure/)
+  const unknownPortraitOnly = { ...widget, views: { extraLargePortrait2: portraitSvg } }
+  assert.throws(() => validateWidget(unknownPortraitOnly), /Invalid widget structure/)
 })
 
 test("renderWidget rejects undeclared views and invalid params", () => {

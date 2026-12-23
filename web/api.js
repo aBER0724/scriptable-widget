@@ -1,5 +1,5 @@
 const API_BASE = "/api/v1"
-const FAMILIES = ["small", "medium", "large", "extraLarge"]
+const FAMILIES = ["small", "medium", "large", "extraLargePortrait", "extraLarge"]
 const FAMILY_SET = new Set(FAMILIES)
 const ID_PATTERN = /^[a-zA-Z0-9_-]{1,64}$/
 const IMAGE_BASE64 = /^[A-Za-z0-9+/]+={0,2}$/

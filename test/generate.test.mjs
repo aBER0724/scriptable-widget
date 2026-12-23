@@ -22,6 +22,8 @@ function assertSystemPrompt(content) {
   assert.match(content, /viewBox="0 0 160 160"/)
   assert.match(content, /viewBox="0 0 344 160"/)
   assert.match(content, /viewBox="0 0 344 360"/)
+  assert.match(content, /extraLargePortrait/)
+  assert.match(content, /viewBox="0 0 360 712"/)
   assert.match(content, /extraLarge/)
   assert.match(content, /viewBox="0 0 712 360"/)
   assert.match(content, /\{\{key\}\}/)
@@ -434,6 +436,35 @@ test("oversized model responses are rejected before validation", async () => {
     forbidden: [ENV.OPENAI_API_KEY]
   })
   assert.equal(validatorCalls.length, 0)
+})
+
+test("model output accepts extraLargePortrait and rejects wrong portrait viewBox or unknown family", async () => {
+  const portraitSvg =
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 712"><rect width="360" height="712" fill="#123456"/></svg>'
+  const portraitOnly = {
+    protocol: 1,
+    id: "portrait-only",
+    name: "竖版",
+    views: { extraLargePortrait: portraitSvg },
+    defaults: {}
+  }
+  const run = async (widget) => {
+    const { fetchImpl } = makeFetch(() => completion(JSON.stringify(widget)))
+    return createGenerator({ env: ENV, fetchImpl }).generate("draw portrait")
+  }
+  assert.deepEqual(await run(portraitOnly), { widget: portraitOnly })
+  const badViewBox = {
+    ...portraitOnly,
+    views: {
+      extraLargePortrait: portraitSvg.replace('viewBox="0 0 360 712"', 'viewBox="0 0 712 360"')
+    }
+  }
+  await rejectsGenerate(run(badViewBox), { status: 502, code: "MODEL_INVALID_WIDGET" })
+  const unknownFamily = {
+    ...portraitOnly,
+    views: { extraLargePortrait2: portraitSvg }
+  }
+  await rejectsGenerate(run(unknownFamily), { status: 502, code: "MODEL_INVALID_WIDGET" })
 })
 
 test("local OpenAI-compatible HTTP model uses default fetch and the real protocol validator", async (t) => {

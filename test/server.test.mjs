@@ -359,7 +359,7 @@ test("widget upload, history and preview use the real store and protocol rendere
     request(baseUrl, "/api/v1/preview", {
       method: "POST",
       token: TOKENS.agent,
-      body: { widget: DUSK, family: "extraLargePortrait" }
+      body: { widget: DUSK, family: "extraLargePortrait2" }
     }),
     422,
     "INVALID_FAMILY"
@@ -693,7 +693,7 @@ test("slot lifecycle handles CAS conflicts, validation and snapshots", async (t)
     "INVALID_FAMILY"
   )
   await expectError(
-    request(baseUrl, "/api/v1/slots/home-1/snapshot?family=extraLargePortrait", {
+    request(baseUrl, "/api/v1/slots/home-1/snapshot?family=extraLargePortrait2", {
       token: TOKENS.device
     }),
     422,
