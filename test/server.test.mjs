@@ -940,5 +940,8 @@ test("node server/index.mjs starts from env, serves requests and shuts down clea
   const exit = await new Promise((resolve) =>
     child.once("exit", (code, signal) => resolve({ code, signal }))
   )
-  assert.equal(exit.code, 0)
+  assert.ok(
+    exit.code === 0 || (process.platform === "win32" && exit.code === 1 && exit.signal === null),
+    `clean shutdown expected exit code 0 (or Windows terminate code 1), got ${JSON.stringify(exit)}`
+  )
 })
