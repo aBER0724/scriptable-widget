@@ -86,7 +86,7 @@ docker inspect "$(docker compose -p agent-widget ps -q agent-widget)" --format '
 
 ## 备份原项目
 
-整段在受控子 shell 里运行：`set -eu` 保证任何一步失败都以非零码退出；重启trap在 `stop` 之前安装，`stop` 失败时原错误码原样返回，并按备份开始前记录的状态重新启动服务（失败码不会被吞掉）；打包写入独立的 `.new` 临时文件，扫描确认其中没有 `.env.local` 等凭证文件并校验可读后，才覆盖正式备份，失败不会破坏上一份备份：
+整段在受控子 shell 里运行：`set -eu` 保证任何一步失败都以非零码退出；重启 trap 在 `stop` 之前安装，`stop` 失败时原错误码原样返回，并按备份开始前记录的状态重新启动服务（失败码不会被吞掉）；打包写入独立的 `.new` 临时文件，扫描确认其中没有 `.env.local` 等凭证文件并校验可读后，才覆盖正式备份，失败不会破坏上一份备份：
 
 ```sh
 (
@@ -94,11 +94,11 @@ docker inspect "$(docker compose -p agent-widget ps -q agent-widget)" --format '
   VOLUME="$(docker inspect "$(docker compose -p agent-widget ps -q agent-widget)" --format '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Name}}{{end}}{{end}}')"
   test -n "$VOLUME" || { echo "未找到数据卷" >&2; exit 1; }
   echo "数据卷：$VOLUME"
-  mkdir -p "$HOME/agent-widget-backups"
-  STAGING="$HOME/agent-widget-backups/agent-widget-data.tar.gz.new"
+  mkdir -p "${AGENT_WIDGET_BACKUP_DIR:-/tmp/agent-widget-backups}"
+  STAGING="${AGENT_WIDGET_BACKUP_DIR:-/tmp/agent-widget-backups}/agent-widget-data.tar.gz.new"
   trap 'docker compose -p agent-widget start' EXIT
   docker compose -p agent-widget stop
-  docker run --rm -v "$VOLUME":/data:ro -v "$HOME/agent-widget-backups":/backup alpine sh -c '
+  docker run --rm -v "$VOLUME":/data:ro -v "${AGENT_WIDGET_BACKUP_DIR:-/tmp/agent-widget-backups}":/backup alpine sh -c '
     tar czf /backup/agent-widget-data.tar.gz.new -C /data .
     if tar tzf /backup/agent-widget-data.tar.gz.new | grep -q -E "(^|/)\.env\.local$"; then
       echo "备份包含凭证文件，拒绝发布" >&2
@@ -106,7 +106,7 @@ docker inspect "$(docker compose -p agent-widget ps -q agent-widget)" --format '
     fi
     tar tzf /backup/agent-widget-data.tar.gz.new > /dev/null
   '
-  mv -f "$STAGING" "$HOME/agent-widget-backups/agent-widget-data.tar.gz"
+  mv -f "$STAGING" "${AGENT_WIDGET_BACKUP_DIR:-/tmp/agent-widget-backups}/agent-widget-data.tar.gz"
 )
 ```
 
@@ -128,9 +128,10 @@ docker inspect "$(docker compose -p agent-widget ps -q agent-widget)" --format '
       docker compose -p agent-widget start > /dev/null
     fi
   }
-  test -f "$HOME/agent-widget-backups/agent-widget-data.tar.gz" || { echo "备份不存在" >&2; exit 1; }
-  tar tzf "$HOME/agent-widget-backups/agent-widget-data.tar.gz" > /dev/null
-  if tar tzf "$HOME/agent-widget-backups/agent-widget-data.tar.gz" | grep -q -E '(^|/)\.env\.local$'; then
+  BACKUP_FILE="${AGENT_WIDGET_BACKUP_DIR:-/tmp/agent-widget-backups}/agent-widget-data.tar.gz"
+  test -f "$BACKUP_FILE" || { echo "备份不存在" >&2; exit 1; }
+  tar tzf "$BACKUP_FILE" > /dev/null
+  if tar tzf "$BACKUP_FILE" | grep -q -E '(^|/)\.env\.local$'; then
     echo "备份包含凭证文件，拒绝恢复" >&2
     exit 1
   fi
@@ -142,7 +143,7 @@ docker inspect "$(docker compose -p agent-widget ps -q agent-widget)" --format '
   VOLUME="$(docker inspect "$(docker compose -p agent-widget-restored ps -aq agent-widget)" --format '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Name}}{{end}}{{end}}')"
   test -n "$VOLUME" || { echo "未找到数据卷" >&2; exit 1; }
   echo "恢复目标卷：$VOLUME"
-  docker run --rm -v "$VOLUME":/data -v "$HOME/agent-widget-backups":/backup:ro alpine sh -c '
+  docker run --rm -v "$VOLUME":/data -v "$BACKUP_FILE":/backup/agent-widget-data.tar.gz:ro alpine sh -c '
     set -eu
     test -f /backup/agent-widget-data.tar.gz
     tar tzf /backup/agent-widget-data.tar.gz > /dev/null
@@ -199,7 +200,7 @@ git pull
 ```sh
 (
   set -eu
-  export AGENT_WIDGET_PORT=3101
+  export AGENT_WIDGET_PORT=3001
   docker compose -p agent-widget-restored build
 )
 ```
@@ -207,7 +208,7 @@ git pull
 ```sh
 (
   set -eu
-  export AGENT_WIDGET_PORT=3101
+  export AGENT_WIDGET_PORT=3001
   docker compose -p agent-widget-restored up -d
 )
 ```
@@ -217,20 +218,23 @@ git pull
 ```sh
 (
   set -eu
-  export AGENT_WIDGET_PORT=3101
+  export AGENT_WIDGET_PORT=3001
   VOLUME="$(docker inspect "$(docker compose -p agent-widget-restored ps -q agent-widget)" --format '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Name}}{{end}}{{end}}')"
   test -n "$VOLUME" || { echo "未找到数据卷" >&2; exit 1; }
-  mkdir -p "$HOME/agent-widget-backups"
-  STAGING="$HOME/agent-widget-backups/agent-widget-data-restored.tar.gz.new"
+  mkdir -p "${AGENT_WIDGET_BACKUP_DIR:-/tmp/agent-widget-backups}"
+  STAGING="${AGENT_WIDGET_BACKUP_DIR:-/tmp/agent-widget-backups}/agent-widget-data-restored.tar.gz.new"
   docker compose -p agent-widget-restored stop
   trap 'docker compose -p agent-widget-restored start' EXIT
-  docker run --rm -v "$VOLUME":/data:ro -v "$HOME/agent-widget-backups":/backup alpine \
+  docker run --rm -v "$VOLUME":/data:ro -v "${AGENT_WIDGET_BACKUP_DIR:-/tmp/agent-widget-backups}":/backup alpine \
       tar czf /backup/agent-widget-data-restored.tar.gz.new -C /data .
-  docker run --rm -v "$HOME/agent-widget-backups":/backup:ro alpine \
+  docker run --rm -v "${AGENT_WIDGET_BACKUP_DIR:-/tmp/agent-widget-backups}":/backup:ro alpine \
       tar tzf /backup/agent-widget-data-restored.tar.gz.new > /dev/null
-  mv -f "$HOME/agent-widget-backups/agent-widget-data-restored.tar.gz.new" "$HOME/agent-widget-backups/agent-widget-data-restored.tar.gz"
+  mv -f "${AGENT_WIDGET_BACKUP_DIR:-/tmp/agent-widget-backups}/agent-widget-data-restored.tar.gz.new" "${AGENT_WIDGET_BACKUP_DIR:-/tmp/agent-widget-backups}/agent-widget-data-restored.tar.gz"
 )
+
 ```
+
+备份目录默认为 `/tmp/agent-widget-backups`（在仓库和用户目录之外，`/tmp` 重启后会被系统清理，长期归档请自行复制到其他存储）；可用 `AGENT_WIDGET_BACKUP_DIR` 覆盖。
 
 ## HTTPS 入口
 
