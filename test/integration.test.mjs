@@ -110,7 +110,6 @@ test("empty library to two-slot sync and offline cache through real HTTP and Scr
   assert.equal(state.preview.status, "ready")
   const previewImage = state.preview.image
   assert.match(previewImage, /^iVBORw0KGgo/)
-  const previewBuffer = pngBuffer(previewImage)
   const mediumSnapshot = await (
     await fetch(`${baseUrl}/api/v1/preview`, {
       method: "POST",
@@ -190,6 +189,7 @@ test("empty library to two-slot sync and offline cache through real HTTP and Scr
   state = adminStudio.getState()
   const homeSlotAfterSwitch = state.slots.find((slot) => slot.id === "home-1")
   assert.equal(homeSlotAfterSwitch.revision, 2)
+  assert.deepEqual(homeSlotAfterSwitch.params, DUSK.defaults)
 
   const deviceSnapshot = await (
     await fetch(`${baseUrl}/api/v1/slots/home-1/snapshot?family=medium`, {
@@ -203,7 +203,17 @@ test("empty library to two-slot sync and offline cache through real HTTP and Scr
   const switchedBuffer = pngBuffer(deviceSnapshot.image)
   assert.equal(switchedBuffer.readUInt32BE(16), 688)
   assert.equal(switchedBuffer.readUInt32BE(20), 320)
-  assert.equal(switchedBuffer.equals(previewBuffer), false)
+  const duskDefaultReference = await (
+    await fetch(`${baseUrl}/api/v1/preview`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${tokens.admin}`,
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify({ widget: DUSK, family: "medium", params: {} })
+    })
+  ).json()
+  assert.equal(switchedBuffer.equals(pngBuffer(duskDefaultReference.image)), true)
 
   const workSnapshot = await (
     await fetch(`${baseUrl}/api/v1/slots/work-1/snapshot?family=large`, {
