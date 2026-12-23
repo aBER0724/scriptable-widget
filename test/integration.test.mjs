@@ -433,35 +433,52 @@ test("extraLarge slots sync 1424x720 bytes to the device with isolation and offl
   assert.equal(extraLargePreviewBuffer.readUInt32BE(16), 1424)
   assert.equal(extraLargePreviewBuffer.readUInt32BE(20), 720)
 
-  assert.equal(await adminStudio.selectEntry("dusk", 1), true)
-  assert.equal(await adminStudio.setFamily("extraLarge"), true)
-  assert.equal(await adminStudio.setParam("title", "XL 槽位标题"), true)
-  assert.equal(await adminStudio.preview(), true)
+  // wide-only has only extraLarge: selectEntry must fall back to extraLarge
+  assert.equal(await adminStudio.selectEntry("wide-only", 1), true)
   let state = adminStudio.getState()
+  assert.equal(state.draft.widget.id, "wide-only")
   assert.equal(state.family, "extraLarge")
+  assert.equal(await adminStudio.setParam("title", "XL-ASCII-1"), true)
+  assert.equal(await adminStudio.preview(), true)
+  state = adminStudio.getState()
   assert.equal(state.preview.status, "ready")
-  const studioExtraLargeImage = state.preview.image
-  assert.equal(pngBuffer(studioExtraLargeImage).readUInt32BE(16), 1424)
-  assert.equal(pngBuffer(studioExtraLargeImage).readUInt32BE(20), 720)
+  const wideStudioImage = state.preview.image
+  assert.equal(pngBuffer(wideStudioImage).readUInt32BE(16), 1424)
+  assert.equal(pngBuffer(wideStudioImage).readUInt32BE(20), 720)
 
-  const directExtraLarge = await (
+  const directWide = await (
     await fetch(`${baseUrl}/api/v1/preview`, {
       method: "POST",
       headers: {
         Authorization: `Bearer ${tokens.admin}`,
         "Content-Type": "application/json"
       },
-      body: JSON.stringify({ widget: DUSK, family: "extraLarge", params: { title: "XL 槽位标题" } })
+      body: JSON.stringify({
+        widget: wideOnly,
+        family: "extraLarge",
+        params: { title: "XL-ASCII-1" }
+      })
     })
   ).json()
-  assert.equal(studioExtraLargeImage, directExtraLarge.image)
+  assert.equal(wideStudioImage, directWide.image)
 
   assert.equal(await adminStudio.createSlot("xl-slot"), true)
   state = adminStudio.getState()
   const xlSlot = state.slots.find((slot) => slot.id === "xl-slot")
   assert.equal(xlSlot.family, "extraLarge")
   assert.equal(xlSlot.revision, 1)
-  assert.equal(xlSlot.params.title, "XL 槽位标题")
+  assert.equal(xlSlot.widgetId, "wide-only")
+  assert.equal(xlSlot.params.title, "XL-ASCII-1")
+
+  // dusk (four views) also renders extraLarge for a byte-different comparison
+  assert.equal(await adminStudio.selectEntry("dusk", 1), true)
+  assert.equal(adminStudio.getState().family, "extraLarge")
+  assert.equal(await adminStudio.setParam("title", "XL-ASCII-2"), true)
+  assert.equal(await adminStudio.preview(), true)
+  const duskStudioImage = adminStudio.getState().preview.image
+  assert.equal(pngBuffer(duskStudioImage).readUInt32BE(16), 1424)
+  assert.equal(pngBuffer(duskStudioImage).readUInt32BE(20), 720)
+  assert.equal(pngBuffer(duskStudioImage).equals(pngBuffer(wideStudioImage)), false)
 
   const legacySlot = await fetch(`${baseUrl}/api/v1/slots/legacy-slot`, {
     method: "PUT",
@@ -492,11 +509,24 @@ test("extraLarge slots sync 1424x720 bytes to the device with isolation and offl
   const extraLargeBuffer = pngBuffer(extraLargeSnapshot.image)
   assert.equal(extraLargeBuffer.readUInt32BE(16), 1424)
   assert.equal(extraLargeBuffer.readUInt32BE(20), 720)
-  assert.equal(
-    extraLargeBuffer.equals(studioExtraLargeImage && pngBuffer(studioExtraLargeImage)),
-    true
-  )
+  assert.equal(extraLargeBuffer.equals(pngBuffer(wideStudioImage)), true)
   assert.equal(extraLargeBuffer.equals(extraLargePreviewBuffer), false)
+
+  // full snapshot of the other slot before any later updates
+  const legacySlotBefore = await (
+    await fetch(`${baseUrl}/api/v1/slots`, {
+      headers: { Authorization: `Bearer ${tokens.admin}` }
+    })
+  ).json()
+  const legacyBeforeObject = legacySlotBefore.slots.find((slot) => slot.id === "legacy-slot")
+  const legacySnapshotBefore = await (
+    await fetch(`${baseUrl}/api/v1/slots/legacy-slot/snapshot?family=small`, {
+      headers: { Authorization: `Bearer ${tokens.device}` }
+    })
+  ).json()
+  const legacyBufferBefore = pngBuffer(legacySnapshotBefore.image)
+  assert.equal(legacyBufferBefore.readUInt32BE(16), 320)
+  assert.equal(legacyBufferBefore.readUInt32BE(20), 320)
 
   const requestLog = []
   const host = createScriptableHost({
@@ -549,13 +579,38 @@ test("extraLarge slots sync 1424x720 bytes to the device with isolation and offl
     ["extraLarge", "extraLarge"]
   )
 
+  // switch the same xl-slot to another widget (dusk) with distinct ASCII content
   assert.equal(await adminStudio.selectSlot("xl-slot"), true)
-  assert.equal(await adminStudio.setParam("title", "XL 切换后"), true)
+  assert.equal(await adminStudio.selectEntry("dusk", 1), true)
+  assert.equal(adminStudio.getState().family, "extraLarge")
+  assert.equal(await adminStudio.setParam("title", "XL-DUSK-42"), true)
+  assert.equal(await adminStudio.preview(), true)
+  state = adminStudio.getState()
+  assert.equal(state.preview.status, "ready")
+  const switchedStudioImage = state.preview.image
+
+  const switchedDirect = await (
+    await fetch(`${baseUrl}/api/v1/preview`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${tokens.admin}`,
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify({ widget: DUSK, family: "extraLarge", params: { title: "XL-DUSK-42" } })
+    })
+  ).json()
+  assert.equal(switchedStudioImage, switchedDirect.image)
+  const switchedStudioBuffer = pngBuffer(switchedStudioImage)
+  assert.equal(switchedStudioBuffer.readUInt32BE(16), 1424)
+  assert.equal(switchedStudioBuffer.readUInt32BE(20), 720)
+  assert.equal(switchedStudioBuffer.equals(extraLargeBuffer), false)
+
   assert.equal(await adminStudio.applySlot(), true)
   state = adminStudio.getState()
   const xlSlotAfterUpdate = state.slots.find((slot) => slot.id === "xl-slot")
   assert.equal(xlSlotAfterUpdate.revision, 2)
-  assert.equal(xlSlotAfterUpdate.params.title, "XL 切换后")
+  assert.equal(xlSlotAfterUpdate.widgetId, "dusk")
+  assert.equal(xlSlotAfterUpdate.params.title, "XL-DUSK-42")
 
   const switchedSnapshot = await (
     await fetch(`${baseUrl}/api/v1/slots/xl-slot/snapshot?family=extraLarge`, {
@@ -567,6 +622,7 @@ test("extraLarge slots sync 1424x720 bytes to the device with isolation and offl
   assert.equal(switchedBuffer.readUInt32BE(16), 1424)
   assert.equal(switchedBuffer.readUInt32BE(20), 720)
   assert.equal(switchedBuffer.equals(extraLargeBuffer), false)
+  assert.equal(switchedBuffer.equals(switchedStudioBuffer), true)
 
   const switchedRun = await host.run({
     runsInWidget: true,
@@ -578,6 +634,14 @@ test("extraLarge slots sync 1424x720 bytes to the device with isolation and offl
   assert.equal(switchedSyncBuffer.equals(switchedBuffer), true)
   assert.equal(requestLog.length, 3)
 
+  // the other slot is untouched: full object and PNG bytes identical
+  const slotsAfterUpdates = await (
+    await fetch(`${baseUrl}/api/v1/slots`, {
+      headers: { Authorization: `Bearer ${tokens.admin}` }
+    })
+  ).json()
+  const legacyAfterObject = slotsAfterUpdates.slots.find((slot) => slot.id === "legacy-slot")
+  assert.deepEqual(legacyAfterObject, legacyBeforeObject)
   const legacySnapshot = await (
     await fetch(`${baseUrl}/api/v1/slots/legacy-slot/snapshot?family=small`, {
       headers: { Authorization: `Bearer ${tokens.device}` }
@@ -587,20 +651,8 @@ test("extraLarge slots sync 1424x720 bytes to the device with isolation and offl
   assert.equal(legacyBuffer.readUInt32BE(16), 320)
   assert.equal(legacyBuffer.readUInt32BE(20), 320)
   assert.equal(legacySnapshot.revision, 1)
+  assert.equal(legacyBuffer.equals(legacyBufferBefore), true)
   assert.equal(legacyBuffer.equals(switchedBuffer), false)
-
-  const slotsBeforeShutdown = await (
-    await fetch(`${baseUrl}/api/v1/slots`, {
-      headers: { Authorization: `Bearer ${tokens.admin}` }
-    })
-  ).json()
-  assert.deepEqual(
-    slotsBeforeShutdown.slots.map((slot) => [slot.id, slot.widgetId, slot.family, slot.revision]),
-    [
-      ["legacy-slot", "legacy-only", "small", 1],
-      ["xl-slot", "dusk", "extraLarge", 2]
-    ]
-  )
 
   await closeServer(instance)
   const offlineRun = await host.run({
