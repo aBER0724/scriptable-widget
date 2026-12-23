@@ -4,7 +4,7 @@ import path from "node:path"
 import { createStore, StoreError } from "../../server/store.mjs"
 
 const ID_PATTERN = /^[a-zA-Z0-9_-]{1,64}$/
-const FAMILIES = new Set(["small", "medium", "large"])
+const FAMILIES = new Set(["small", "medium", "large", "extraLarge"])
 const PNG_BASE64 =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9ZQmcAAAAASUVORK5CYII="
 
@@ -52,7 +52,9 @@ function makeWidget(id, overrides = {}) {
       medium:
         '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 344 160"><text>{{label}}</text></svg>',
       large:
-        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 344 360"><text>{{label}}</text></svg>'
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 344 360"><text>{{label}}</text></svg>',
+      extraLarge:
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 712 360"><text>{{label}}</text></svg>'
     },
     defaults: { label: "hello", note: "default" },
     ...overrides
@@ -126,7 +128,9 @@ function makeRealWidget(id, overrides = {}) {
       medium:
         '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 344 160"><text x="10" y="20">{{label}}</text></svg>',
       large:
-        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 344 360"><text x="10" y="20">{{label}}</text></svg>'
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 344 360"><text x="10" y="20">{{label}}</text></svg>',
+      extraLarge:
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 712 360"><text x="10" y="20">{{label}}</text></svg>'
     },
     defaults: { label: "ok" },
     ...overrides

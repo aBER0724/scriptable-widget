@@ -7,7 +7,8 @@ import { validateWidget, renderWidget } from "../protocol/index.mjs"
 const EXPECTED_SIZES = {
   small: { width: 320, height: 320 },
   medium: { width: 688, height: 320 },
-  large: { width: 688, height: 720 }
+  large: { width: 688, height: 720 },
+  extraLarge: { width: 1424, height: 720 }
 }
 
 const FONT = 'font-family="sans-serif"'
@@ -141,18 +142,19 @@ function pixelAt(image, x, y) {
   return [...image.data.subarray(index, index + 4)]
 }
 
-test("examples validate and render six PNGs at fixed 2x dimensions", () => {
+test("examples validate and render eight PNGs at fixed 2x dimensions", () => {
   const examples = [
     ["dusk", { title: "暮色", subtitle: "今日日落", time: "18:42" }],
     ["night-run", { title: "夜跑记录", metric: "本周跑量", value: "12.8 km" }]
   ]
+  const families = ["small", "medium", "large", "extraLarge"]
   const images = new Set()
   for (const [name, defaults] of examples) {
     const widget = loadExample(name)
     assert.deepEqual(widget.defaults, defaults)
-    assert.deepEqual(Object.keys(widget.views).sort(), ["large", "medium", "small"])
+    assert.deepEqual(Object.keys(widget.views).sort(), families.slice().sort())
     assert.equal(validateWidget(widget), widget)
-    for (const family of ["small", "medium", "large"]) {
+    for (const family of families) {
       const image = renderWidget(widget, family)
       const info = pngInfo(image)
       assert.equal(info.width, EXPECTED_SIZES[family].width)
@@ -163,7 +165,7 @@ test("examples validate and render six PNGs at fixed 2x dimensions", () => {
       images.add(image)
     }
   }
-  assert.equal(images.size, 6)
+  assert.equal(images.size, 8)
 })
 
 test("renderWidget applies params only as escaped text", () => {
@@ -509,6 +511,26 @@ test("validateWidget rejects unsafe or malformed SVG", () => {
   for (const [name, widget] of cases) {
     assert.throws(() => validateWidget(widget), /Invalid (widget|SVG)/, name)
   }
+})
+
+test("extraLarge renders a 1424x720 canvas with its own composition", () => {
+  const extraLargeSvg = makeSvg(
+    712,
+    360,
+    `<rect x="-4" y="-4" width="720" height="368" fill="#123456"/><text x="24" y="60" ${FONT} font-size="40">{{label}}</text>`
+  )
+  const widget = makeWidget({ extraLarge: extraLargeSvg }, { label: "横向" })
+  assert.equal(validateWidget(widget), widget)
+  const info = pngInfo(renderWidget(widget, "extraLarge"))
+  assert.equal(info.width, 1424)
+  assert.equal(info.height, 720)
+  const wrongViewBox = makeWidget(
+    { extraLarge: extraLargeSvg.replace('viewBox="0 0 712 360"', 'viewBox="0 0 344 360"') },
+    { label: "横向" }
+  )
+  assert.throws(() => renderWidget(wrongViewBox, "extraLarge"), /viewBox must be/)
+  const unknownFamily = { ...widget, views: { tiny: extraLargeSvg } }
+  assert.throws(() => validateWidget(unknownFamily), /Invalid widget structure|unsupported family/)
 })
 
 test("renderWidget rejects undeclared views and invalid params", () => {

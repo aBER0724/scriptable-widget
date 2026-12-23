@@ -4,12 +4,12 @@ import fs from "node:fs/promises"
 import { readFileSync } from "node:fs"
 import path from "node:path"
 import { spawn } from "node:child_process"
-import http from "node:http"
 import { createStore } from "../server/store.mjs"
 import { createGenerator } from "../server/generate.mjs"
 import { createHttpServer, MAX_BODY_BYTES } from "../server/http.mjs"
 import { closeServer, startServer } from "../server/index.mjs"
 import { renderWidget, validateWidget } from "../protocol/index.mjs"
+import { expectError, pngDimensions, rawChunkedRequest, request } from "./helpers/server-http.mjs"
 
 const DUSK = JSON.parse(readFileSync(new URL("../examples/dusk.json", import.meta.url), "utf8"))
 const TOKENS = {
@@ -69,81 +69,6 @@ async function createRealServer(
   })
   t.after(() => closeServer(instance))
   return { instance, store, dataDir, generator: realGenerator, baseUrl: instance.url }
-}
-
-async function request(baseUrl, pathname, { method = "GET", token, body, headers = {} } = {}) {
-  const requestHeaders = { ...headers }
-  if (token !== undefined) requestHeaders.Authorization = `Bearer ${token}`
-  let payload
-  if (body !== undefined) {
-    if (!Object.keys(requestHeaders).some((key) => key.toLowerCase() === "content-type")) {
-      requestHeaders["Content-Type"] = "application/json"
-    }
-    payload = typeof body === "string" ? body : JSON.stringify(body)
-  }
-  const response = await fetch(`${baseUrl}${pathname}`, {
-    method,
-    headers: requestHeaders,
-    body: payload
-  })
-  const text = await response.text()
-  let json
-  try {
-    json = text === "" ? null : JSON.parse(text)
-  } catch {
-    json = undefined
-  }
-  return { status: response.status, headers: response.headers, text, json }
-}
-
-async function expectError(promise, status, code) {
-  const response = await promise
-  assert.equal(response.status, status)
-  assert.deepEqual(Object.keys(response.json), ["error"])
-  assert.equal(typeof response.json.error.code, "string")
-  assert.equal(typeof response.json.error.message, "string")
-  assert.ok(response.json.error.message.length > 0)
-  if (code !== undefined) assert.equal(response.json.error.code, code)
-  assert.deepEqual(Object.keys(response.json.error).sort(), ["code", "message"])
-  if (status === 401) assert.match(response.headers.get("www-authenticate") ?? "", /^Bearer$/i)
-  return response
-}
-
-function pngDimensions(base64) {
-  assert.match(base64, /^iVBORw0KGgo/)
-  const bytes = Buffer.from(base64, "base64")
-  assert.equal(bytes.subarray(0, 8).toString("hex"), "89504e470d0a1a0a")
-  return { width: bytes.readUInt32BE(16), height: bytes.readUInt32BE(20) }
-}
-
-function rawChunkedRequest(baseUrl, pathname, token, chunks) {
-  const url = new URL(pathname, baseUrl)
-  return new Promise((resolve, reject) => {
-    const req = http.request(
-      {
-        hostname: url.hostname,
-        port: url.port,
-        path: url.pathname + url.search,
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${token}`,
-          "Content-Type": "application/json",
-          "Transfer-Encoding": "chunked"
-        }
-      },
-      (res) => {
-        const parts = []
-        res.on("data", (chunk) => parts.push(chunk))
-        res.on("end", () => {
-          const text = Buffer.concat(parts).toString("utf8")
-          resolve({ status: res.statusCode, text, json: JSON.parse(text) })
-        })
-      }
-    )
-    req.on("error", reject)
-    for (const chunk of chunks) req.write(chunk)
-    req.end()
-  })
 }
 
 test("startServer validates env config and binds loopback by default", async (t) => {
@@ -422,6 +347,24 @@ test("widget upload, history and preview use the real store and protocol rendere
   assert.equal(large.status, 200)
   assert.deepEqual(pngDimensions(large.json.image), { width: 688, height: 720 })
 
+  const extraLarge = await request(baseUrl, "/api/v1/preview", {
+    method: "POST",
+    token: TOKENS.admin,
+    body: { widget: DUSK, family: "extraLarge" }
+  })
+  assert.equal(extraLarge.status, 200)
+  assert.deepEqual(pngDimensions(extraLarge.json.image), { width: 1424, height: 720 })
+
+  await expectError(
+    request(baseUrl, "/api/v1/preview", {
+      method: "POST",
+      token: TOKENS.agent,
+      body: { widget: DUSK, family: "extraLargePortrait" }
+    }),
+    422,
+    "INVALID_FAMILY"
+  )
+
   await expectError(
     request(baseUrl, "/api/v1/preview", {
       method: "POST",
@@ -486,6 +429,16 @@ test("slot lifecycle handles CAS conflicts, validation and snapshots", async (t)
     token: TOKENS.admin,
     body: partial
   })
+  const wideOnly = makeWidget("wide-only")
+  wideOnly.views = {
+    extraLarge:
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 712 360"><rect width="712" height="360" fill="#123456"/><text x="24" y="60" font-family="sans-serif" font-size="40" fill="#ffffff">{{title}}</text></svg>'
+  }
+  await request(baseUrl, "/api/v1/widgets", {
+    method: "POST",
+    token: TOKENS.admin,
+    body: wideOnly
+  })
 
   const created = await request(baseUrl, "/api/v1/slots/home-1", {
     method: "PUT",
@@ -510,6 +463,53 @@ test("slot lifecycle handles CAS conflicts, validation and snapshots", async (t)
   assert.deepEqual((await request(baseUrl, "/api/v1/slots", { token: TOKENS.admin })).json, {
     slots: [created.json]
   })
+
+  const wideCreated = await request(baseUrl, "/api/v1/slots/wide-screen", {
+    method: "PUT",
+    token: TOKENS.admin,
+    body: {
+      widgetId: "wide-only",
+      version: 1,
+      family: "extraLarge",
+      params: {},
+      expectedRevision: 0
+    }
+  })
+  assert.equal(wideCreated.status, 200)
+  assert.equal(wideCreated.json.family, "extraLarge")
+  assert.equal(wideCreated.json.revision, 1)
+  const wideSnapshot = await request(
+    baseUrl,
+    "/api/v1/slots/wide-screen/snapshot?family=extraLarge",
+    {
+      token: TOKENS.device
+    }
+  )
+  assert.equal(wideSnapshot.status, 200)
+  assert.equal(wideSnapshot.json.family, "extraLarge")
+  assert.deepEqual(pngDimensions(wideSnapshot.json.image), { width: 1424, height: 720 })
+  await expectError(
+    request(baseUrl, "/api/v1/slots/wide-screen/snapshot?family=large", {
+      token: TOKENS.device
+    }),
+    409,
+    "FAMILY_MISMATCH"
+  )
+  await expectError(
+    request(baseUrl, "/api/v1/slots/wide-screen", {
+      method: "PUT",
+      token: TOKENS.admin,
+      body: {
+        widgetId: "wide-only",
+        version: 1,
+        family: "medium",
+        params: {},
+        expectedRevision: 1
+      }
+    }),
+    422,
+    "UNSUPPORTED_FAMILY"
+  )
 
   const snapshot = await request(baseUrl, "/api/v1/slots/home-1/snapshot?family=medium", {
     token: TOKENS.device
@@ -689,6 +689,13 @@ test("slot lifecycle handles CAS conflicts, validation and snapshots", async (t)
   )
   await expectError(
     request(baseUrl, "/api/v1/slots/home-1/snapshot?family=huge", { token: TOKENS.device }),
+    422,
+    "INVALID_FAMILY"
+  )
+  await expectError(
+    request(baseUrl, "/api/v1/slots/home-1/snapshot?family=extraLargePortrait", {
+      token: TOKENS.device
+    }),
     422,
     "INVALID_FAMILY"
   )

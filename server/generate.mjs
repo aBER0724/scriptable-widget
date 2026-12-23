@@ -7,8 +7,8 @@ const MAX_RESPONSE_BYTES = 256 * 1024
 
 const SYSTEM_PROMPT =
   "You generate one Agent Widget v1 package. Reply with only a single JSON object, no markdown, no code fences, and no extra text. " +
-  'The JSON schema is {"protocol":1,"id":"a-zA-Z0-9_- up to 64 chars","name":"non-empty string","views":{"small"?:SVG,"medium"?:SVG,"large"?:SVG},"defaults":{"param":"string"}} with no extra top-level fields. ' +
-  'views must contain at least one of small (viewBox="0 0 160 160"), medium (viewBox="0 0 344 160"), or large (viewBox="0 0 344 360"); each value is a complete static SVG with xmlns="http://www.w3.org/2000/svg" and the exact viewBox for that size. ' +
+  'The JSON schema is {"protocol":1,"id":"a-zA-Z0-9_- up to 64 chars","name":"non-empty string","views":{"small"?:SVG,"medium"?:SVG,"large"?:SVG,"extraLarge"?:SVG},"defaults":{"param":"string"}} with no extra top-level fields. ' +
+  'views must contain at least one of small (viewBox="0 0 160 160"), medium (viewBox="0 0 344 160"), large (viewBox="0 0 344 360"), or extraLarge (viewBox="0 0 712 360"); each value is a complete static SVG with xmlns="http://www.w3.org/2000/svg" and the exact viewBox for that size. ' +
   "Text bindings: {{key}} placeholders are allowed only inside <text> or <tspan> text content, must match a key declared in defaults, and are replaced as escaped text; placeholders in attributes are forbidden. defaults values are strings up to 512 characters. " +
   "Static SVG safety: no scripts, event attributes, style attributes, <style>, class, external resources, <image>, <foreignObject>, <use>, <a>, href, data:, DOCTYPE/entities, comments, CDATA, animation, or unsupported elements/attributes; use system fonts only and define every url(#id) target in the same view. " +
   "The visual style, palette, composition, and typography are completely free; there is no template."

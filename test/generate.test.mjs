@@ -22,6 +22,8 @@ function assertSystemPrompt(content) {
   assert.match(content, /viewBox="0 0 160 160"/)
   assert.match(content, /viewBox="0 0 344 160"/)
   assert.match(content, /viewBox="0 0 344 360"/)
+  assert.match(content, /extraLarge/)
+  assert.match(content, /viewBox="0 0 712 360"/)
   assert.match(content, /\{\{key\}\}/)
   assert.match(content, /<text>/)
   assert.match(content, /<tspan>/)

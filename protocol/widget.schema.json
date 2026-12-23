@@ -20,9 +20,9 @@
     "views": {
       "type": "object",
       "minProperties": 1,
-      "maxProperties": 3,
+      "maxProperties": 4,
       "propertyNames": {
-        "enum": ["small", "medium", "large"]
+        "enum": ["small", "medium", "large", "extraLarge"]
       },
       "additionalProperties": {
         "type": "string",

@@ -6,7 +6,8 @@ import { Resvg } from "@resvg/resvg-js"
 export const CANVAS_SIZES = Object.freeze({
   small: Object.freeze({ width: 160, height: 160 }),
   medium: Object.freeze({ width: 344, height: 160 }),
-  large: Object.freeze({ width: 344, height: 360 })
+  large: Object.freeze({ width: 344, height: 360 }),
+  extraLarge: Object.freeze({ width: 712, height: 360 })
 })
 
 const MAX_SVG_BYTES = 64 * 1024
