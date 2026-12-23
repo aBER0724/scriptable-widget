@@ -27,9 +27,10 @@ verify 的完整形态依次跑: 格式和 lint, 类型检查, 构建, 测试, �
 
 ## Artideck
 
-- 在 Artideck `document/agent-widget` 中保留独立、可直接找到的「TASKS / 任务清单」章节，不得埋在当前状态或验收摘要里。逐条同步 `TASKS.md` 的全部任务，每条至少列出编号、状态、完成标准、依赖、当前证据；无依赖或尚无证据要明写。`TASKS.md` 每次修改后，Lead 必须立即更新该章节，执行 `adeck check` 并读回逐条核对；未更新或未读回不算完成。
-- Lead 负责同步，原始项目文件是唯一事实来源。每次 PRD/方案/TASKS/状态/每轮审查复审/验收有变化后，及时更新同一 Artideck 文档；不等到收尾，不让 Worker 自行改配置或同步。
-- 开工或续跑时，先核对原文件和 `adeck get --project-dir <项目根>` 列表，补齐漏项。`TASKS.md`、`AGENTS.md`、`REVIEW.md` → `document/agent-widget`。只同步授权范围内的脱敏摘要，不发布云端，不绑定临时 worktree。交付前逐项记录验收结果、证据和未过项。
+- `TASKS.md` 只映射到独立的 Artideck 文档 `document/scriptable-tasks`，不得写进开发手册、PRD、方案或状态文档，也不能用摘要代替。每条列明编号、状态、完成标准、依赖和当前证据；无依赖或暂无证据须明写。
+- 每次修改 `TASKS.md`（含状态、审查和验收变化）后，Lead 立即更新这份独立文档，在项目根运行 `adeck check --project-dir . --artifact document/scriptable-tasks` 和 `adeck get --project-dir . --artifact document/scriptable-tasks --detail`，逐条核对。未更新、未通过检查或未读回核对，不算同步完成。
+- Lead 以原文件为准。PRD、方案、开发手册（`document/agent-widget`）、审查记录和状态分别同步到各自对应的文档，变更后立即更新，不跨文档复制任务表。Worker 不自行改配置或同步。
+- 开工或续跑时，先核对原文件和 `adeck get --project-dir <项目根>` 列表，复用已有文档并补齐漏项。只同步授权范围内的脱敏内容，不发布云端，不绑定临时 worktree。交付前逐项记录验收结果、证据和未过项。
 - UI 展示、选择或对比先查已有白板和页。同一项目默认复用同一 whiteboard，每个新展示或决策新增命名 page，修订更新原页，保留其他页、用户内容和选择。仅无合适白板、确需隔离或用户明确要求时新建白板。白板不替代过程文档。
 - 写前重读，写后用 `adeck check` 检查，并用 `adeck get --detail` 回读文档或 `adeck scene` 核对目标页。首次确认或入口变更时告知查看路径。无法同步时报告漏项、原因及原文件位置，恢复后按原 ID 补齐。同步不加入 verify，不改变完成标准。
 - 复用监听在 `0.0.0.0:27319` 的既有 Hub。只有确需启动且该范围的远程访问已获授权时才运行 `adeck start`，必须显式传 `--host 0.0.0.0 --port 27319 --project-dir <项目根>`；不得随机端口、回环绑定、擅自重启或改安全配置。授权不明、版本或监听不符、端口冲突时暂停同步并报告。沿用 `adeck` 返回的无凭据入口，不拼 URL。

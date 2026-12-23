@@ -12,7 +12,7 @@
 
 ## 第二轮 · 手机竖屏特大号、紧贴的作品库和 Docker Compose
 
-目标：iPad横向extraLarge(712×360→1424×720)与iPhone竖向extraLargePortrait(360×712→720×1424)协议/接口/槽位/缓存分立；竖向仅iOS/iPadOS27+，模拟不作真机证据。Bento紧贴四向循环。Compose恢复与升级需保持原子和凭证安全。对话每轮只创建临时草稿，显式保存/应用才写持久库。进展记录于Artideck document/agent-widget。
+目标：iPad横向extraLarge(712×360→1424×720)与iPhone竖向extraLargePortrait(360×712→720×1424)协议/接口/槽位/缓存分立；竖向仅iOS/iPadOS27+，模拟不作真机证据。Bento紧贴四向循环。Compose恢复与升级需保持原子和凭证安全。对话每轮只创建临时草稿，显式保存/应用才写持久库。任务进展仅同步到 Artideck 独立文档 `document/scriptable-tasks`。
 
 - [ ] T22 内嵌Agent接口（dev-2；依赖T20）。仅server/generate.mjs、http.mjs、test/generate.test.mjs、server.test.mjs、helper server-http.mjs。固定请求：旧模式`{prompt}`不变；编辑模式`{prompt,context:{widget,family,params}}`，family为五个schema枚举之一；context JSON UTF-8字节合计≤262144，不含凭证/slot/library。编辑仅草稿，response沿用现有generate envelope；非法schema/超限分别400 INVALID_REQUEST/413 REQUEST_TOO_LARGE，模型失败沿现有错误。保留widget id和其它views，重新验证。stub对字段/字节边界/错误/库槽完整快照作断言。web API字段测试在T23引用此契约。verify。
 - [ ] T23 工作台Agent卡（dev-2；依赖T21/T22；在T18b后，避免共享browser smoke文件）。唯一owner web/api.js、model.js、app.js、agent-chat.js、index.html、styles.css及test web/agent-chat。api.js必须发送T22固定`{prompt,context:{widget,family,params}}`并测真实字段/上限。每轮PNG和源作品冻结，可从历史卡分支；失败/迟到不改current；disconnect清volatile会话；显式save/apply才持久化。模型输出不得作为active HTML/JS。行为测试纳入verify。
@@ -31,7 +31,7 @@
 
 ## Artideck 同步与审查记录
 
-原文件 `AGENTS.md`、`REVIEW.md`、`TASKS.md` 对应主工作区 Artideck `document/agent-widget`（同一文档持续更新）。只同步脱敏摘要。界面、选择和对比按需复用同一 whiteboard 的命名 page，不另建重复文档。
+`TASKS.md` → 主工作区 Artideck 独立文档 `document/scriptable-tasks`。每次修改立即更新、检查并读回全部任务。开发手册 `document/agent-widget`、PRD、方案、状态和审查记录各用对应文档，不复制任务表。只同步脱敏内容。界面、选择和对比按需复用同一 whiteboard 的命名 page，不另建重复文档。
 
 - 第二轮计划初审：T18b 与 T24 同改冒烟脚本和指南，T20/T21 辅助文件归属不清，多轮、安全和旧系统失败条件不可判定。已串行安排浏览器任务，分开测试宿主，补三轮连续编辑、历史分支、迟到响应、凭证隔离及零请求断言。
 - 计划复核：补列 T20 的 HTTP/存储及新增测试文件，区分缺视图 422 与已绑定槽位快照尺寸冲突 409；T21 明确缺少竖版预览方法的模拟路径。T22/T23 统一请求结构和字节上限，T24 比对保存前后完整数据。再次核对后上述分工和契约无剩余阻断。

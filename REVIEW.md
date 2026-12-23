@@ -41,8 +41,8 @@
 
 ## Artideck
 
-- Lead 每次修改 `TASKS.md` 后必须立即更新 `document/agent-widget` 的独立「TASKS / 任务清单」章节，执行 `adeck check` 并读回核对全部任务的编号、状态、完成标准、依赖和当前证据。不得用当前状态或验收摘要代替；无依赖或尚无证据要明写。未更新或未读回，Lead 的同步工作不算完成，不改变 reviewer 的代码审查结论。
-- Lead 以仓库原文件为准，在每次任务计划/状态/开发提交/审查或验收变化后及时同步同一 `document/agent-widget`，保留原有块和历次审查，不能拖到收尾；Worker 不负责改配置或同步。
+- `TASKS.md` 只映射到独立文档 `document/scriptable-tasks`。不得把清单写进开发手册、PRD、方案或状态文档，也不得用摘要代替。每次修改 `TASKS.md` 后，Lead 立即更新独立文档，运行 `adeck check --project-dir . --artifact document/scriptable-tasks` 和 `adeck get --project-dir . --artifact document/scriptable-tasks --detail`，逐条核对编号、状态、完成标准、依赖和当前证据。无依赖或暂无证据须明写。未更新、检查未通过或未读回核对，不算同步完成，不改变代码审查结论。
+- PRD、方案、开发手册（`document/agent-widget`）、审查记录和状态分别使用各自对应的文档。Lead 按原文件及时同步，保留历次意见和原有块；任务清单只更新任务本身及其证据，不复制整份审查记录。Worker 不改配置或同步。
 - reviewer 只读。lead 收到每轮计划审查、初审、复审或整体审查意见，先在 `TASKS.md` 追加范围、轮次、所审哈希（如有）、问题与依据、原结论和处理进展，随即同步，再返工、合并或收尾。计划及整体审查不补判 PASS 或 FAIL。只同步脱敏摘要，不放原始日志、令牌或个人数据，不发布云端。
 - UI 展示、选择和方案对比先查已有白板和页。默认复用同一 whiteboard，新决策建命名 page，复审更新原页，保留其他页、用户内容和选择。仅无合适白板、确需隔离或用户明确要求时另建。审查记录仍写文档。
 - 固定 Worker 名称 `<worker-type>-<number>`，禁止按当前任务重命名。
