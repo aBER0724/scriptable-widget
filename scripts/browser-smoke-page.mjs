@@ -119,6 +119,24 @@ export const LEGACY_THREE_WIDGET = {
 }
 
 const EDITOR_EXPECTATIONS = {
+  small: {
+    width: 320,
+    height: 320,
+    ratio: 1,
+    safeX: 7.5,
+    safeY: 7.5,
+    bleedX: -2.5,
+    bleedY: -2.5
+  },
+  large: {
+    width: 688,
+    height: 720,
+    ratio: 344 / 360,
+    safeX: 3.4884,
+    safeY: 3.3333,
+    bleedX: -1.1628,
+    bleedY: -1.1111
+  },
   extraLargePortrait: {
     width: 720,
     height: 1424,
@@ -231,6 +249,7 @@ export async function readEditorMetrics(page) {
         segments: [...document.querySelectorAll(".segment")].map((button) => ({
           family: button.dataset.family,
           text: button.textContent.trim(),
+          afterContent: getComputedStyle(button, "::after").content,
           ariaLabel: button.getAttribute("aria-label"),
           pressed: button.getAttribute("aria-pressed") === "true",
           disabled: button.disabled,
@@ -270,6 +289,10 @@ export function assertEditorLayout(metrics, family, width) {
   assert.equal(metrics.window.width, width, `${label}: viewport width`)
   assert.ok(metrics.overflow <= 0, `${label}: document must not overflow horizontally`)
   assert.ok(metrics.bodyOverflow <= 0, `${label}: body must not overflow horizontally`)
+  assert.ok(
+    metrics.canvas.className.split(/\s+/).includes(`family-${family}`),
+    `${label}: canvas must use the active family class (${metrics.canvas.className})`
+  )
   assert.equal(metrics.canvas.hidden, false, `${label}: canvas must be visible`)
   assert.equal(metrics.preview.hidden, false, `${label}: preview image must be visible`)
   assert.equal(metrics.preview.naturalWidth, expected.width, `${label}: PNG width`)
@@ -362,6 +385,11 @@ export function assertEditorLayout(metrics, family, width) {
   assertHorizontalFit(metrics.guides.legend, width, `${label} guide legend`)
   assertHorizontalFit(metrics.guides.hint, width, `${label} guide hint`)
   assert.equal(metrics.segments.length, 5, `${label}: all five size segments exist`)
+  assert.deepEqual(
+    metrics.segments.filter((segment) => segment.pressed).map((segment) => segment.family),
+    [family],
+    `${label}: exactly the active size button is pressed`
+  )
   assert.ok(
     metrics.segmented.scrollWidth <= metrics.segmented.clientWidth + 1,
     `${label}: segmented size control must not overflow horizontally (scrollWidth=${metrics.segmented.scrollWidth}, clientWidth=${metrics.segmented.clientWidth})`
@@ -379,7 +407,6 @@ export function assertEditorLayout(metrics, family, width) {
   }
   return metrics
 }
-
 export async function readBentoMetrics(page) {
   return JSON.parse(
     await page.evaluate(`(() => {
@@ -424,7 +451,6 @@ export async function readBentoMetrics(page) {
     })()`)
   )
 }
-
 export function assertBentoMetrics(metrics, expected, label) {
   const cards = metrics.cards
   assert.ok(cards.length > 1, `${label}: Bento must show multiple cards`)
@@ -520,7 +546,6 @@ export function assertBentoMetrics(metrics, expected, label) {
     centerPngBytes: Buffer.from(expected.centerPng, "base64").length
   }
 }
-
 async function requestDirectPreview(serverUrl, adminToken, widget, family, params) {
   const response = await fetch(`${serverUrl}/api/v1/preview`, {
     method: "POST",
@@ -601,7 +626,6 @@ export async function runExtraLargeScenario(
   assert.equal(wideSlot.family, "extraLarge")
   assert.equal(wideSlot.revision, 2)
   assert.deepEqual(wideSlot.params, WIDE_ONLY_WIDGET.defaults)
-
   await selectChip(page, "暮色 版本 1")
   await waitFor(
     page,
@@ -658,9 +682,20 @@ export async function runExtraLargeScenario(
   assert.equal(appliedSlot.family, "extraLarge")
   assert.equal(appliedSlot.revision, 3)
   assert.deepEqual(appliedSlot.params, { ...dusk.defaults, title: "SMOKE XL 42" })
-  return { desktopEditor, snapshotBytes: Buffer.from(appliedSnapshot, "base64").length }
+  return {
+    desktopEditor,
+    wideOnly: {
+      id: WIDE_ONLY_WIDGET.id,
+      snapshotBytes: Buffer.from(wideSnapshotPng, "base64").length,
+      deviceSnapshotMatchesPreview: wideSnapshotPng === widePreviewPng
+    },
+    editedSnapshot: {
+      slotId: "wide-screen",
+      bytes: Buffer.from(appliedSnapshot, "base64").length,
+      deviceSnapshotMatchesPreview: appliedSnapshot === duskExtraLargePng
+    }
+  }
 }
-
 export async function runLegacyMobileScenario(page, { waitFor, fetchState, screensDir }) {
   await page.setViewport(1280, 900)
   await waitFor(page, "desktop restored", "window.innerWidth === 1280")
@@ -690,18 +725,23 @@ export async function runLegacyMobileScenario(page, { waitFor, fetchState, scree
   )
   await page.setViewport(320, 844)
   await waitFor(page, "mobile editor layout", "window.innerWidth === 320")
-  const mobileMedium = assertEditorLayout(await readEditorMetrics(page), "medium", 320)
-  assert.equal(mobileMedium.overflow <= 0, true)
-  assert.equal(mobileMedium.segments.find((segment) => segment.family === "medium").pressed, true)
-  await clickSegment(page, "extraLarge")
-  await waitFor(
-    page,
-    "mobile extraLarge preview shown",
-    "document.getElementById('preview-image').naturalWidth === 1424"
-  )
-  const mobileExtraLarge = assertEditorLayout(await readEditorMetrics(page), "extraLarge", 320)
-  await scrollTo(page, ".preview-region")
-  await page.screenshot(path.join(screensDir, "mobile-extra-large-guides.png"))
+  const mobileSwitches = {}
+  for (const family of ["small", "medium", "large", "extraLargePortrait", "extraLarge"]) {
+    const expected = EDITOR_EXPECTATIONS[family]
+    await clickSegment(page, family)
+    await waitFor(
+      page,
+      `mobile ${family} preview shown`,
+      `document.getElementById('canvas-wrap').classList.contains('family-${family}') && document.getElementById('stage-loading').hidden && !document.getElementById('preview-image').hidden && document.getElementById('preview-image').naturalWidth === ${expected.width} && document.getElementById('preview-image').naturalHeight === ${expected.height}`
+    )
+    mobileSwitches[family] = assertEditorLayout(await readEditorMetrics(page), family, 320)
+    if (family === "extraLarge") {
+      await scrollTo(page, ".preview-region")
+      await page.screenshot(path.join(screensDir, "mobile-extra-large-guides.png"))
+    }
+  }
+  const mobileMedium = mobileSwitches.medium
+  const mobileExtraLarge = mobileSwitches.extraLarge
   const beforeLegacy = await fetchState()
   await uploadFile(
     page,
@@ -732,9 +772,8 @@ export async function runLegacyMobileScenario(page, { waitFor, fetchState, scree
   const legacyLayout = assertEditorLayout(legacyState, "medium", 320)
   await scrollTo(page, ".preview-region")
   await page.screenshot(path.join(screensDir, "mobile-editor-sizes.png"))
-  return { mobileMedium, mobileExtraLarge, legacyLayout }
+  return { mobileSwitches, mobileMedium, mobileExtraLarge, legacyLayout }
 }
-
 export async function runPortraitScenario(
   page,
   { waitFor, fetchState, fetchSnapshot, serverUrl, adminToken, screensDir, dusk }
@@ -831,7 +870,6 @@ export async function runPortraitScenario(
     params: PORTRAIT_ONLY_WIDGET.defaults,
     revision: 2
   })
-
   await selectChip(page, "暮色 版本 1")
   await waitFor(
     page,
@@ -887,7 +925,6 @@ export async function runPortraitScenario(
     ...dusk.defaults,
     title: "SMOKE PORTRAIT 27"
   })
-
   await page.setViewport(320, 844)
   await waitFor(page, "mobile portrait layout", "window.innerWidth === 320")
   const mobilePortrait = assertEditorLayout(
@@ -897,7 +934,6 @@ export async function runPortraitScenario(
   )
   await scrollTo(page, ".preview-region")
   await page.screenshot(path.join(screensDir, "mobile-portrait-guides.png"))
-
   const bentoPng = await requestDirectPreview(
     serverUrl,
     adminToken,
@@ -924,7 +960,6 @@ export async function runPortraitScenario(
   )
   await scrollTo(page, ".library-panel")
   await page.screenshot(path.join(screensDir, "mobile-radial-bento.png"))
-
   await page.setViewport(1280, 900)
   await waitFor(
     page,
@@ -941,5 +976,20 @@ export async function runPortraitScenario(
   await page.screenshot(path.join(screensDir, "desktop-radial-bento.png"))
   await click(page, "#library-view-toggle")
   await waitFor(page, "radial view closed", "document.getElementById('radial-stage').hidden")
-  return { desktopPortrait, mobilePortrait, mobileBento, desktopBento }
+  return {
+    desktopPortrait,
+    mobilePortrait,
+    mobileBento,
+    desktopBento,
+    portraitOnly: {
+      id: PORTRAIT_ONLY_WIDGET.id,
+      snapshotBytes: Buffer.from(firstSnapshot, "base64").length,
+      deviceSnapshotMatchesPreview: firstSnapshot === portraitOnlyPreviewPng
+    },
+    editedPortraitSnapshot: {
+      slotId: "tall-phone",
+      bytes: Buffer.from(appliedPortraitSnapshot, "base64").length,
+      deviceSnapshotMatchesPreview: appliedPortraitSnapshot === duskPortraitPng
+    }
+  }
 }
