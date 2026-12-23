@@ -1,10 +1,9 @@
 import assert from "node:assert/strict"
 import { getViewportTransform } from "../../web/radial-layout.js"
 import {
-  RADIAL_DISPLAY_OPTIONS,
-  getInitialRadialScale,
-  getRadialViewportRect,
-  layoutVisibleRadialItems
+  BENTO_OPTIONS,
+  getBentoViewportRect,
+  layoutVisibleBentoItems
 } from "../../web/radial-view.js"
 import { TEXT, IMAGE, flush, jsonResponse } from "./web-host.mjs"
 
@@ -219,15 +218,15 @@ const expectedWidgets = (entries) =>
 const expectedLayout = (entries, viewport = { width: 320, height: 340 }) => {
   const sorted = expectedWidgets(entries)
   const transform = getViewportTransform({
-    scale: getInitialRadialScale(viewport, RADIAL_DISPLAY_OPTIONS),
+    scale: 1,
     offsetX: viewport.width / 2,
     offsetY: viewport.height / 2
   })
-  const rect = getRadialViewportRect(viewport, transform)
-  return layoutVisibleRadialItems(
+  const rect = getBentoViewportRect(viewport, transform)
+  return layoutVisibleBentoItems(
     sorted.map((entry) => ({ id: `${entry.widget.id}@${entry.version}` })),
     rect,
-    RADIAL_DISPLAY_OPTIONS
+    BENTO_OPTIONS
   )
 }
 

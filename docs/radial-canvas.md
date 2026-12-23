@@ -1,6 +1,6 @@
 # 径向无限组件画布：布局与交互契约
 
-本文件定义独立纯函数布局引擎 `web/radial-layout.js` 的几何、数据和交互边界。当前阶段只交付引擎、测试和本契约，不生成页面、不接入现有 Web 工作台，也不依赖 T4/T6 合并。
+本文件定义两层契约：纯函数环带引擎 `web/radial-layout.js`，以及工作台径向作品库实际使用的紧凑 Bento 显示布局 `web/radial-view.js`。径向作品库以一件作品为中心，大小不同的预览图沿边对齐，向四方紧凑排列。拖动画布可连续浏览，缩放可查看细节。点选作品只会在编辑器里打开它，不会改动桌面槽位。
 
 ## 模块边界与导出
 
@@ -27,12 +27,12 @@ hitTestRadialItems(point, laidOut) // 画布坐标命中测试，返回实例或
 
 输入 `items` 是带唯一非空字符串 `id` 的作品数组，按数组顺序参与布局；其他字段不参与布局。`options` 的默认值为：
 
-| 选项 | 默认值 | 约束 |
-| --- | --- | --- |
-| `cardWidth` | `160` | 正有限数 |
-| `cardHeight` | `120` | 正有限数 |
-| `gap` | `40` | 正有限数 |
-| `ringCount` | 自动 | 正整数的总环数（含中心环）；仅省略时为自动，`null` 拒绝 |
+| 选项         | 默认值 | 约束                                                    |
+| ------------ | ------ | ------------------------------------------------------- |
+| `cardWidth`  | `160`  | 正有限数                                                |
+| `cardHeight` | `120`  | 正有限数                                                |
+| `gap`        | `40`   | 正有限数                                                |
+| `ringCount`  | 自动   | 正整数的总环数（含中心环）；仅省略时为自动，`null` 拒绝 |
 
 非法输入、重复的作品 `id` 或非法选项会抛出 `TypeError`/`RangeError`，不会静默修正。`items` 会逐个槽位检查，稀疏数组中的空槽不能绕过作品 `id` 校验。若卡片尺寸、间距或环数推导出的环步距、布局槽位数或外环半径溢出为非有限/非安全数值（例如 `cardWidth` 和 `cardHeight` 同时为 `Number.MAX_VALUE`），立即抛出 `RangeError`，不会返回 `Infinity` 或 `NaN` 坐标。
 
@@ -52,6 +52,20 @@ hitTestRadialItems(point, laidOut) // 画布坐标命中测试，返回实例或
 - 同一外环 `k` 的相邻中心弦长为 `2k * step * sin(π / (6k))`，对所有 `k >= 1` 都不小于 `step`。
 - 相邻环半径相差 `step`，中心到第一环的距离也是 `step`，因此任意两个不同槽位的中心距离都至少为 `step`。
 - 两卡片外接圆半径之和为 `2R = step - gap`，所以任意两卡片边界至少留出 `gap` 的外接圆间隔；旋转不会增大外接圆，也不会造成重叠。默认设置下任意两中心至少相距 `240` 个画布单位。
+
+## Bento 显示布局（web/radial-view.js）
+
+工作台的径向作品库不再按外接圆排布（外接圆即使间距为 0 也会留下大块空洞），而是使用确定性的紧凑 Bento 拼排：
+
+- 基准卡片 `232×108`（与 medium 预览 344:160 的横向画幅一致），卡片间距 `gap = 6`；大卡占两个宏格列与两个宏格行，尺寸 `470×222`。
+- 平铺周期为 `3×2` 个宏格：每周期含 1 张大卡与右侧一列 2 张小卡，共 3 个槽位；周期尺寸 `714×228`。周期沿两个方向无限平铺，相邻卡片的边缘间距恒等于 `gap`，中心周围没有大块空洞，卡片互不重叠。
+- 中心焦点固定为 `items[0]`，位于原点的大卡槽位；中心突出的就是当前列表的第一件作品。
+- 槽位到作品的映射按「距离壳层」枚举：先按切比雪夫距离 `k = max(|py|, |px|)` 从 0 起向外，同一壳层内按行优先顺序；槽位序号 `ordinal = 3·(1 + 4(k−1)k) + shellIndex·3 + slot`（`k = 0` 时为 `slot`），作品取 `items[ordinal mod items.length]`。同一输入得到完全相同的排布；向四方拖动远离后回到原点，每个槽位的作品不变。
+- 可见性计算 `layoutVisibleBentoItems(items, viewportRect, options)` 只枚举与视口矩形相交的周期，输出数量有界（约为视口面积除以宏格面积再加常数），所有卡片直立（`rotation = 0`）且 id 稳定为 `b<py>:<px>:<slot>:<sourceId>`。
+- 卡片以中心点 `(x, y)` 加 `width/height` 输出；预览图通过 `object-fit: contain` 适配槽位，不拉伸、不裁切关键内容。
+- 工作台默认缩放为 1，此时相邻实图边缘间距即 `gap = 6` CSS px（目标 4–8）；缩放只改变视口，不改布局。
+
+`BENTO_OPTIONS` 暴露 `smallWidth`、`smallHeight`、`gap`；`getBentoViewportRect(viewportSize, viewportState)` 把视口状态换算为画布矩形。`web/radial-layout.js` 的环带引擎仍是独立纯函数契约，其导出与测试保持不变；Bento 层只依赖它的 `getViewportTransform`、`inverseTransformPoint` 与 `normalizeRadialItems`。
 
 ## 视口：平移、缩放与逆变换
 

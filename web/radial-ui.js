@@ -5,12 +5,7 @@ import {
   inverseTransformPoint,
   transformPoint
 } from "./radial-layout.js"
-import {
-  RADIAL_DISPLAY_OPTIONS,
-  getInitialRadialScale,
-  getRadialViewportRect,
-  layoutVisibleRadialItems
-} from "./radial-view.js"
+import { BENTO_OPTIONS, getBentoViewportRect, layoutVisibleBentoItems } from "./radial-view.js"
 
 const MIN_RADIAL_SCALE = 0.3
 const MAX_RADIAL_SCALE = 2.5
@@ -189,8 +184,8 @@ export function createRadialLibraryView({
 
   function syncVisibleCards(value) {
     if (!state.viewportReady) return
-    const rect = getRadialViewportRect(viewportSize(), state.viewportState)
-    const layout = layoutVisibleRadialItems(state.items, rect, RADIAL_DISPLAY_OPTIONS)
+    const rect = getBentoViewportRect(viewportSize(), state.viewportState)
+    const layout = layoutVisibleBentoItems(state.items, rect, BENTO_OPTIONS)
     state.layout = layout
     for (const item of layout) state.visitedItems.set(item.id, item)
     if (state.visitedItems.size > MAX_VISITED_ITEMS) {
@@ -243,7 +238,7 @@ export function createRadialLibraryView({
   function resetViewport(value) {
     const size = viewportSize()
     state.viewportState = {
-      scale: getInitialRadialScale(size, RADIAL_DISPLAY_OPTIONS),
+      scale: 1,
       offsetX: size.width / 2,
       offsetY: size.height / 2
     }
