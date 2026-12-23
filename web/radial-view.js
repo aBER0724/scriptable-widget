@@ -8,7 +8,8 @@ export const FAMILY_ASPECTS = Object.freeze({
   small: 160 / 160,
   medium: 344 / 160,
   large: 344 / 360,
-  extraLarge: 1424 / 720
+  extraLarge: 1424 / 720,
+  extraLargePortrait: 360 / 712
 })
 
 const DEFAULT_ASPECT = FAMILY_ASPECTS.medium
