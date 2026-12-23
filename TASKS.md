@@ -6,11 +6,21 @@
 
 ## 决策和接口约束
 
-- v1 作品包 `{protocol:1,id,name,views,defaults}`。`views` 是以 small/medium/large 为键的非空子集，值是完整静态 SVG 字符串（安全子集），`defaults` 为参数名→字符串，`{{key}}` 仅绑定文本，通过转义替换。设计坐标 160×160 / 344×160 / 344×360，非 iOS 固定尺寸。画布内沿 12 为内容安全参考线，外扩 4 为可选出血；允许背景越界、导出裁切。SVG 必须是 viewBox="0 0 W H"，不符拒绝；PNG 只导出画布 [0,W]×[0,H] 的 2 倍像素。安全线含边界，关键文字建议放线内；线外至裁切线显示风险带，外扩 4 为出血示意，再远也只裁切，不因图形越线拒绝。Web 标线是视觉检查，不声称检测所有路径或文字边界。不规定配色、构图、字体或组件模板。服务端使用 @resvg/resvg-js 栅格化，传给手机和网页的都是同一份 PNG 预览；不执行作品代码，不将 SVG 插入 DOM。
+- v1 作品包 `{protocol:1,id,name,views,defaults}`。`views` 是以 small/medium/large/extraLarge 为键的非空子集，值是完整静态 SVG 字符串（安全子集），`defaults` 为参数名→字符串，`{{key}}` 仅绑定文本，通过转义替换。设计坐标 160×160 / 344×160 / 344×360 / 712×360，非 iOS 固定尺寸。画布内沿 12 为内容安全参考线，外扩 4 为可选出血；允许背景越界、导出裁切。SVG 必须是 viewBox="0 0 W H"，不符拒绝；PNG 只导出画布 [0,W]×[0,H] 的 2 倍像素。安全线含边界，关键文字建议放线内；线外至裁切线显示风险带，外扩 4 为出血示意，再远也只裁切，不因图形越线拒绝。Web 标线是视觉检查，不声称检测所有路径或文字边界。不规定配色、构图、字体或组件模板。服务端使用 @resvg/resvg-js 栅格化，传给手机和网页的都是同一份 PNG 预览；不执行作品代码，不将 SVG 插入 DOM。
 - 同源服务，Bearer 令牌由环境配置，管理、Agent（创作/试画/上传）、设备（仅读快照）分权。`/api/v1` 下：`POST /preview {widget,family,params?}` → `{image}`；`POST /widgets` 传作品包，返回存入的 `{widget,version}`；`GET /widgets` → `{widgets:[{widget,version}]}`（含历史）；`GET /slots` → `{slots:[slot]}`；`PUT /slots/:id {widgetId,version,family,params,expectedRevision}` → slot `{id,widgetId,version,family,params,revision}`，0 表示新建，冲突 409；`GET /slots/:id/snapshot?family=medium` → `{protocol:1,slotId,revision,family,image}`，image 均为无前缀 PNG base64；`POST /generate {prompt}` → `{widget}`，未配置返回 503。错误 `{error:{code,message}}`。所有写操作先验证再落盘。Web 手输管理令牌，仅存内存；管理可调全部接口，Agent 仅 POST /preview 和 /widgets，设备仅 GET 快照。未认证 401、越权 403。版本、修订均为从 1 起的整数，id 和槽位名均为 /^[a-zA-Z0-9_-]{1,64}$/。缺作品、版本或槽位 404；未声明视图或非法参数 422；槽位 family 为准，设备 family 必填且不符 409 FAMILY_MISMATCH，Web 不允许缺视图的绑定。参数只覆盖已声明键，未覆盖取默认值。Agent 可用 JSON 上传，不必调用模型。
 - Scriptable 用 `args.widgetParameter` 固定槽位。每次重绘都请求快照。优先用支持的交互控件（`WidgetStack.setAction` 或 `addRefreshButton`）触发，旧版 URL 运行脚本刷新缓存并预览。不可把网页已保存说成桌面已刷新，不承诺 iOS 定时。官方参考 https://scriptable.app/docs/reference/listwidget/ 和 https://scriptable.app/docs/reference/widgetstack/ 。
 
-## 任务
+## 第二轮 · 四种尺寸、紧贴的作品库和 Docker Compose
+
+目标：旧作品和原槽位不迁移也可用。第四种视图采用 Scriptable 官方的 `extraLarge`（不是 `extraLargePortrait`），横向设计画布 712×360（两块 344 宽画布加 24 间隔），PNG 1424×720；是项目约定，不是设备像素。径向库以中心作品向四方紧密铺排，保留无限循环和原交互。服务端可用 Docker Compose 自行部署，不替用户上线。规范及进展使用 Artideck `document/agent-widget`。
+
+- [ ] T14 Extra Large 协议和服务端。无依赖。`protocol/`、`examples/{dusk,night-run}.json`、`server/{store,generate}.mjs` 与对应 `test/{protocol,store,generate,server}.test.mjs`、`test/helpers/store-fixtures.mjs`。补齐四尺寸白名单与上限、模型提示、两个示例的原生横向构图，保留 v1 旧三尺寸及单尺寸包。真实 HTTP 验证上传、预览、槽位、快照均为 1424×720，拒绝错误 viewBox、未知尺寸及不匹配请求。运行相关 node --test 和完整 verify。
+- [ ] T15 Extra Large 工作台与 Scriptable。与 T14 可并行开发，合并依赖 T14。`web/{api,model,app}.js`、`web/index.html`、`web/styles.css` 的编辑器新增尺寸规则（保证级联生效）、`scriptable/AgentWidget.js`、`test/{web,scriptable}.test.mjs` 与相应宿主。四尺寸按钮与预览比例、辅助线和参数、应用/读取及缓存隔离、真实 `presentExtraLarge()` 对应的模拟预览；只含 extraLarge 的作品可选择，旧作品不显示假视图。保留未知尺寸负例，不把模拟当真机。运行相关 node --test 和完整 verify。
+- [ ] T16 紧凑 Bento 径向库。无依赖。`web/radial-*.js`、`web/styles-tail.css` 的现有径向样式、`test/radial-*.test.mjs`、`test/helpers/radial-view-dom.mjs`、`docs/radial-canvas.md`。不再用外接圆间距排矩形；中心突出，周围采用不同跨度、直立、边缘对齐的紧凑拼排，不拉伸或截去关键内容。默认缩放时相邻实图边缘间距目标 4–8 CSS px，中心周围无大块空洞，卡片不重叠。四向远移、回原点、点击命中、键盘、缩放、缩略图复用和节点数有界；保留原列表。验收布局及交互测试、verify、桌面与 320px 真实截图及间距实测。
+- [ ] T17 Docker Compose 本地部署方案。无依赖。`Dockerfile`、`compose.yaml`、`.dockerignore`、`docs/docker-compose.md`、`README.md`。Node 22、Linux 原生渲染库与中文字体，最小构建上下文、非 root、单进程、持久卷、默认仅本机映射、三令牌和可选模型配置，说明 HTTPS 入口、启动、重建、停服和备份。隔离测试项目、临时令牌、随机本机端口，校验 config、构建、启动、上传/预览/槽位、重建后快照仍在及清理；只操作本机临时资源，禁止接触已有服务/卷、推镜像或部署，写明未实测项。运行完整 verify。
+- [ ] T18 联合验收和手册。依赖 T14–T17。`test/integration.test.mjs`、`scripts/browser-smoke.mjs`、`docs/agent-widget.md` 与 Artideck。运行真实本地服务、模拟 Scriptable 和 Chromium，验证四尺寸样例、仅 extraLarge 和旧三尺寸作品、槽位更换、预览与设备字节相同、桌面和 320px Bento 浏览，保留现有验收。核对 Compose 最终版本与 CI，更新手册设计、实图与复跑命令。统一 `npm ci && npm run verify`，浏览器另跑 `npm run browser-smoke`。
+
+## 第一轮任务与验收记录
 
 - [x] T1 基础门禁（dev-1，cc9151b，合入 15900da，复审 PASS，main verify 通过，2 个语法检查，尚无测试）。依赖无。`package.json`、`package-lock.json`、`scripts/verify.mjs`、`AGENTS.md`、`.gitignore`。提供 npm ci、npm run verify；预装 T2 需要的 @resvg/resvg-js、saxes、ajv，不引入前端构建。最小检查现有跟踪 JS 的 Scriptable 语法（支持顶层 await），发现 test/*.test.mjs；不得扫描其他工作树。验收 `npm ci && npm run verify`，不要求将无关本地脚本入库。
 - [x] T2 作品协议及渲染（dev-3，351e3f8，复审 PASS，已合入 dc6e510，main verify 与15项测试通过）。依赖 T1 合入后验收。`protocol/`、`examples/`、`test/protocol.test.mjs`。提供 schema、Agent 编写规范、两个风格明显不同且三尺寸齐全的作品、共享校验与栅格化，校验 viewBox 和输出裁切/非法 SVG/资源上限与文本转义。验收 `node --test test/protocol.test.mjs`，含 6 张 PNG 尺寸与拒绝用例。
