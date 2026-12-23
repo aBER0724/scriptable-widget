@@ -34,6 +34,15 @@
 - [>] T26 修复 320px 五尺寸控件（dev-5 提交 `392b542`，待只读审查；计划审查无阻断；分支 `fix/T26-mobile-size-controls`，基于 T18b 提交 `3cce793`）。只改 `web/styles-tail.css`。真实 browser-smoke 红测记录 segmented 控件 scrollWidth 270 > clientWidth 252，第五 extraLarge 按钮 24px 且裁切；修复 CSS 级联/min-width 根因，不删除或放宽断言。验收 320px 五按钮完整且同宽、均可操作、控件无水平溢出；保留横竖控件截图；桌面检查、`npm run browser-smoke` 与完整 verify 通过。
 - [ ] T18 联合验收和手册。远端 `d82b295` 的 [Verify #11](https://github.com/aBER0724/scriptable-widget/actions/runs/51253484055) 整体未通过：Ubuntu、Windows 成功，macOS 未分配 runner 即取消，未执行步骤。不是本地主线的 CI 结果。依赖 T14、T15、T16、T25、T18a、T18b、T20、T21、T24、T30。v2 夜跑和额度卡对比 Web 与设备的布局、绑定数值和更新结果，记录初次与后续传输字节；PNG 字节一致仅适用于 v1。`scripts/browser-smoke.mjs`、`docs/agent-widget.md` 与 Artideck。运行真实本地服务、模拟 Scriptable 和 Chromium，验证手机竖版特大号、仅 extraLargePortrait、横版兼容和旧三尺寸作品、槽位更换、预览与设备字节相同、桌面和 320px Bento 浏览，保留现有验收。核对 Compose 最终版本与 CI，更新手册设计、实图与复跑命令。统一 `npm ci && npm run verify`，浏览器另跑 `npm run browser-smoke`。
 
+## T23、T27–T30 界面文案
+
+- 额度与授权：`quotaTitle` 实时额度；`balanceCurrency` 余额与币种；`source` 数据源；`notAuthorized` 尚未授权，绑定数据源后查看额度。`notConfigured` 数据源尚未配置；`authorizationHelp` 只有你主动绑定数据源后，工作台才会查询额度。密钥保存在服务端，不会发送给模型。
+- 更新时间：`refresh` 刷新；`refreshing` 正在查询额度…；`queriedAt` 查询时间；`backgroundRefresh` 后台刷新时间由 iOS 安排，显示内容可能不是最新结果。
+- 失败状态：`refreshFailedWithValue` 暂时无法更新，显示上次查询结果。`refreshFailedEmpty` 暂时无法查询额度，当前没有可显示的结果。`authorizationExpired` 授权已失效，额度已隐藏。请重新连接数据源。`rateLimited` 请求过于频繁，请稍后再刷新。`requestTimeout` 查询超时，请稍后重试。
+- 夜跑：`weeklyRun` 本周跑量；`weeklyGoal` 本周目标。窄屏尺寸短标签：`extraLargePortrait` 竖特大；`extraLarge` 横特大。
+- 对话操作：`newConversation` 开新对话；`continueDraft` 从当前稿跟改；`continueHistory` 从历史版本继续；`cardDraft` 草稿；`cardHistory` 不可变历史；`cardPreview` 试画；`cardSize` 显示尺寸；`cardParams` 参数；`saveNewVersion` 存为新版本；`applyToSlot` 应用到槽位；`cancelConversation` 取消；`restartConversation` 重新开始。
+- 对话状态：`agentRequesting` 正在请求 Agent…；`agentGenerating` 正在生成草稿…；`agentDisconnected` 连接已断开，本次对话已清除。当前草稿仍保留。`agentFailedKeepDraft` Agent 请求失败，当前草稿未改变。你可以重试、继续编辑或手动试画。`agentRejectedContent` Agent 返回的内容未通过作品协议校验，已拒绝应用。当前草稿未改变。`agentMaliciousContent` Agent 返回了不受支持的脚本或 HTML，已拒绝应用。当前草稿未改变。`agentHistoryImmutable` 历史卡片只读，不会随当前草稿变化。从历史版本继续会创建新的草稿。
+
 ## Artideck 同步与审查记录
 
 `TASKS.md` → 主工作区 Artideck 独立文档 `document/scriptable-tasks`。每次修改立即更新、检查并读回全部任务。开发手册 `document/agent-widget`、PRD、方案、状态和审查记录各用对应文档，不复制任务表。只同步脱敏内容。界面、选择和对比按需复用同一 whiteboard 的命名 page，不另建重复文档。
