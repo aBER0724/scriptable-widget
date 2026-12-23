@@ -1,8 +1,104 @@
 import test from "node:test"
-import assert from "node:assert/strict"
+import assert, { AssertionError } from "node:assert/strict"
 import { readFileSync } from "node:fs"
+import http from "node:http"
+import { fetchServerState } from "../scripts/browser-smoke.mjs"
 
 const readRepoFile = (relative) => readFileSync(new URL(relative, import.meta.url), "utf8")
+
+function startStateStub() {
+  const duskWidget = JSON.parse(
+    readFileSync(new URL("../examples/dusk.json", import.meta.url), "utf8")
+  )
+  const nightRunWidget = JSON.parse(
+    readFileSync(new URL("../examples/night-run.json", import.meta.url), "utf8")
+  )
+  const stub = {
+    state: {
+      library: {
+        widgets: [
+          { widget: duskWidget, version: 1 },
+          { widget: nightRunWidget, version: 1 }
+        ]
+      },
+      slots: {
+        slots: [
+          {
+            id: "home-1",
+            widgetId: "night-run",
+            version: 1,
+            family: "medium",
+            params: nightRunWidget.defaults,
+            revision: 3
+          }
+        ]
+      }
+    }
+  }
+  const server = http.createServer((request, response) => {
+    const authorized = request.headers.authorization === "Bearer stub-admin-token"
+    const body = !authorized
+      ? null
+      : request.url === "/api/v1/widgets"
+        ? stub.state.library
+        : request.url === "/api/v1/slots"
+          ? stub.state.slots
+          : null
+    if (!body) {
+      response.writeHead(401, { "Content-Type": "application/json" })
+      response.end(JSON.stringify({ error: { code: "UNAUTHORIZED", message: "no" } }))
+      return
+    }
+    response.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" })
+    response.end(JSON.stringify(body))
+  })
+  const ready = new Promise((resolve) => {
+    server.once("listening", () => {
+      stub.url = `http://127.0.0.1:${server.address().port}`
+      resolve()
+    })
+  })
+  server.listen(0, "127.0.0.1")
+  return Object.assign(stub, {
+    ready,
+    close: () =>
+      new Promise((resolve) => {
+        server.close(() => resolve())
+        server.closeIdleConnections?.()
+      })
+  })
+}
+
+const completeState = {
+  library: {
+    widgets: [
+      {
+        widget: JSON.parse(readFileSync(new URL("../examples/dusk.json", import.meta.url), "utf8")),
+        version: 1
+      },
+      {
+        widget: JSON.parse(
+          readFileSync(new URL("../examples/night-run.json", import.meta.url), "utf8")
+        ),
+        version: 1
+      }
+    ]
+  },
+  slots: {
+    slots: [
+      {
+        id: "home-1",
+        widgetId: "night-run",
+        version: 1,
+        family: "medium",
+        params: JSON.parse(
+          readFileSync(new URL("../examples/night-run.json", import.meta.url), "utf8")
+        ).defaults,
+        revision: 3
+      }
+    ]
+  }
+}
 
 test("browser smoke command and script exist for the T7 walkthrough", () => {
   const pkg = JSON.parse(readRepoFile("../package.json"))
@@ -138,4 +234,61 @@ test("browser smoke uploads against the bound slot and compares full raw server 
     unsavedComparisons >= 3,
     `each draft action must deep-compare the full raw server state (found ${unsavedComparisons})`
   )
+})
+
+test("smoke state reader returns the complete raw server state unchanged", async () => {
+  const stub = startStateStub()
+  try {
+    await stub.ready
+    const state = await fetchServerState(stub.url, "stub-admin-token")
+    assert.deepEqual(state, completeState)
+  } finally {
+    await stub.close()
+  }
+})
+
+test("any single changed field surfaces and fails the smoke state comparison", async () => {
+  const stub = startStateStub()
+  try {
+    await stub.ready
+    const mutations = [
+      [
+        "widget views",
+        (state) => {
+          state.library.widgets[0].widget.views.medium = '<svg viewBox="0 0 344 160"/>'
+        }
+      ],
+      [
+        "widget defaults",
+        (state) => {
+          state.library.widgets[0].widget.defaults.time = "19:00"
+        }
+      ],
+      [
+        "binding params",
+        (state) => {
+          state.slots.slots[0].params.time = "19:00"
+        }
+      ],
+      [
+        "binding revision",
+        (state) => {
+          state.slots.slots[0].revision = 4
+        }
+      ]
+    ]
+    for (const [field, mutate] of mutations) {
+      const mutated = structuredClone(completeState)
+      mutate(mutated)
+      stub.state = mutated
+      const actual = await fetchServerState(stub.url, "stub-admin-token")
+      assert.throws(
+        () => assert.deepEqual(actual, completeState),
+        AssertionError,
+        `a changed ${field} must fail the full state comparison`
+      )
+    }
+  } finally {
+    await stub.close()
+  }
 })
