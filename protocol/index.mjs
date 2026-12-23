@@ -7,6 +7,7 @@ export const CANVAS_SIZES = Object.freeze({
   small: Object.freeze({ width: 160, height: 160 }),
   medium: Object.freeze({ width: 344, height: 160 }),
   large: Object.freeze({ width: 344, height: 360 }),
+  extraLargePortrait: Object.freeze({ width: 360, height: 712 }),
   extraLarge: Object.freeze({ width: 712, height: 360 })
 })
 

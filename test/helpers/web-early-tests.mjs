@@ -123,6 +123,66 @@ test("widget parsing validates the v1 package and never executes SVG", () => {
   assert.deepEqual(parseWidgetText(JSON.stringify(valid)), parsed)
   assert.equal(formatWidgetSource(parsed).trim().startsWith("{"), true)
 })
+test("web API parses five views including extraLargePortrait and rejects unknown portrait families", () => {
+  const fiveViews = makeWidget("five-views", {
+    views: ["small", "medium", "large", "extraLargePortrait", "extraLarge"]
+  })
+  assert.deepEqual(Object.keys(parseWidget(fiveViews).views).sort(), [
+    "extraLarge",
+    "extraLargePortrait",
+    "large",
+    "medium",
+    "small"
+  ])
+  const portraitOnly = makeWidget("portrait-only", { views: ["extraLargePortrait"] })
+  assert.deepEqual(Object.keys(parseWidget(portraitOnly).views), ["extraLargePortrait"])
+  const legacyThree = makeWidget("legacy-three", { views: ["small", "medium", "large"] })
+  assert.deepEqual(Object.keys(parseWidget(legacyThree).views), ["small", "medium", "large"])
+  assert.equal(
+    parseWidget({
+      ...fiveViews,
+      views: { ...fiveViews.views, extraLargePortrait2: "<svg></svg>" }
+    }),
+    null
+  )
+  assert.equal(parseWidget({ ...fiveViews, views: { extraLargePortrait2: "<svg></svg>" } }), null)
+  const portraitSlot = makeSlot("portrait-slot", "portrait-only", 1, "extraLargePortrait")
+  assert.deepEqual(parseSlot(portraitSlot), portraitSlot)
+  assert.equal(parseSlot({ ...portraitSlot, family: "extraLargePortrait2" }), null)
+})
+
+test("API client sends extraLargePortrait preview and upload bodies", async () => {
+  const widget = makeWidget("portrait", { views: ["extraLargePortrait", "extraLarge"] })
+  const storedSlot = makeSlot("portrait-slot", "portrait", 1, "extraLargePortrait")
+  const { fetchImpl, requests } = makeFetch((request) => {
+    if (request.url === "/api/v1/preview" && request.method === "POST") {
+      return jsonResponse(200, { image: IMAGE })
+    }
+    if (request.url === "/api/v1/widgets" && request.method === "POST") {
+      return jsonResponse(200, { widget: request.body, version: 1 })
+    }
+    if (request.url === "/api/v1/slots/portrait-slot" && request.method === "PUT") {
+      return jsonResponse(200, storedSlot)
+    }
+    throw new Error(`Unexpected request ${request.method} ${request.url}`)
+  })
+  const api = createApi({ fetchImpl })
+  assert.deepEqual(await api.preview("t", widget, "extraLargePortrait", { title: "ASCII" }), {
+    image: IMAGE
+  })
+  assert.equal(requests[0].body.family, "extraLargePortrait")
+  const saved = await api.putWidget("t", widget)
+  assert.deepEqual(Object.keys(saved.widget.views).sort(), ["extraLarge", "extraLargePortrait"])
+  const slot = await api.putSlot("t", "portrait-slot", {
+    widgetId: "portrait",
+    version: 1,
+    family: "extraLargePortrait",
+    params: { title: "ASCII" },
+    expectedRevision: 0
+  })
+  assert.equal(slot.family, "extraLargePortrait")
+})
+
 test("slot and helper functions merge only declared parameters", () => {
   const widget = makeWidget("merge", { defaults: { title: "标题", tone: "暖" } })
   assert.deepEqual(effectiveParams(widget, { title: "新标题", unknown: "x", tone: 7 }), {

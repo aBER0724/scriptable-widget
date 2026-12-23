@@ -3,7 +3,7 @@ import path from "node:path"
 import { randomUUID } from "node:crypto"
 
 const ID_PATTERN = /^[a-zA-Z0-9_-]{1,64}$/
-const FAMILY_SET = new Set(["small", "medium", "large", "extraLarge"])
+const FAMILY_SET = new Set(["small", "medium", "large", "extraLargePortrait", "extraLarge"])
 const IMAGE_BASE64 = /^[A-Za-z0-9+/]+={0,2}$/
 const MAX_PARAM_LENGTH = 512
 const dataDirQueues = new Map()
