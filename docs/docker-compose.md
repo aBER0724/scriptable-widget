@@ -12,8 +12,6 @@ Docker Compose deployment guide (Chinese)。安装与本地运行见 [agent-widg
 
 生成一份新的 `.env.local`（文件已被 `.gitignore` 忽略）。宿主机有 Node.js 时：
 
-宿主机有 Node.js 时：
-
 ```sh
 node -e "
 const { randomBytes } = require('node:crypto')
@@ -86,17 +84,24 @@ docker inspect "$(docker compose -p agent-widget ps -q agent-widget)" --format '
 
 ## 备份原项目
 
-整段在受控子 shell 里运行：`set -eu` 保证任何一步失败都以非零码退出；重启 trap 在 `stop` 之前安装，`stop` 失败时原错误码原样返回，并按备份开始前记录的状态重新启动服务（失败码不会被吞掉）；打包写入独立的 `.new` 临时文件，扫描确认其中没有 `.env.local` 等凭证文件并校验可读后，才覆盖正式备份，失败不会破坏上一份备份：
+整段在受控子 shell 里运行：`set -eu` 保证任何一步失败都以非零码退出；备份开始前记录原项目是否在运行，重启 trap 在 `stop` 之前安装，备份成功或失败后都按记录恢复原运行状态（原来已停止的项目不会被启动），`stop` 失败时原错误码原样返回且不会被吞掉；打包写入独立的 `.new` 临时文件，在备份容器内扫描确认其中没有 `.env.local` 等凭证文件并校验可读后，才覆盖正式备份，失败不会破坏上一份备份：
 
 ```sh
 (
   set -eu
-  VOLUME="$(docker inspect "$(docker compose -p agent-widget ps -q agent-widget)" --format '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Name}}{{end}}{{end}}')"
+  VOLUME="$(docker inspect "$(docker compose -p agent-widget ps -aq agent-widget)" --format '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Name}}{{end}}{{end}}')"
   test -n "$VOLUME" || { echo "未找到数据卷" >&2; exit 1; }
   echo "数据卷：$VOLUME"
+  ORIG_RUNNING="$(docker inspect -f '{{.State.Running}}' "$(docker compose -p agent-widget ps -aq agent-widget)" 2>/dev/null || echo false)"
+  echo "原项目状态：running=$ORIG_RUNNING"
+  restore_orig() {
+    if [ "$ORIG_RUNNING" = "true" ]; then
+      docker compose -p agent-widget start > /dev/null
+    fi
+  }
   mkdir -p "${AGENT_WIDGET_BACKUP_DIR:-/tmp/agent-widget-backups}"
   STAGING="${AGENT_WIDGET_BACKUP_DIR:-/tmp/agent-widget-backups}/agent-widget-data.tar.gz.new"
-  trap 'docker compose -p agent-widget start' EXIT
+  trap 'rc=$?; restore_orig || { echo "恢复原项目运行状态失败，请手动检查" >&2; [ "$rc" -eq 0 ] && rc=1; }; exit "$rc"' EXIT
   docker compose -p agent-widget stop
   docker run --rm -v "$VOLUME":/data:ro -v "${AGENT_WIDGET_BACKUP_DIR:-/tmp/agent-widget-backups}":/backup alpine sh -c '
     tar czf /backup/agent-widget-data.tar.gz.new -C /data .
@@ -114,20 +119,27 @@ docker inspect "$(docker compose -p agent-widget ps -q agent-widget)" --format '
 
 恢复到一个独立的新项目（示例用 `agent-widget-restored`）。所有命令都在仓库根目录执行，与原项目共用同一份 `compose.yaml`，只靠 `-p` 和端口变量区分，不复制目录、不移动或改写任何凭证文件。端口通过块内的 `export AGENT_WIDGET_PORT=3001` 固定为 `3001`，与原项目的 3000 不冲突，两个项目可以同时运行；后续对该项目的每一段命令都请整块复制，保留同一行 export（手工单条命令若不带这个变量，端口会按 `compose.yaml` 默认回退到 3000）。
 
-恢复块外层 `set -eu` 失败即停：开始前先记录原项目的运行状态与容器镜像；确认备份存在、可读、不含 `.env.local` 等凭证文件、目标项目没有任何容器与数据卷（逻辑卷无论空或非空都视作遗留，一律拒绝，遗留卷的数据指纹全程不变，绝不 create/extract/remove 它）之后，才停止原项目；内层受控 shell 再完成解包和属主修正。任何一步失败都会先把原项目恢复成记录的运行状态，且绝不会自动启动恢复项目，目标保持未启动状态：
+恢复块在受控子 shell 里一次完成，`set -eu` 失败即停：开始前先记录原项目的运行状态与容器镜像；确认备份存在、可读、不含 `.env.local` 等凭证文件、目标项目没有任何容器与数据卷（逻辑卷无论空或非空都视作遗留，一律拒绝，遗留卷的数据指纹全程不变，绝不 create/extract/remove 它）之后，才停止原项目；`trap` 在 `stop` 之前安装。任何一步失败（包括创建目标项目、解包写入或启动目标失败）都会：用 `down -v` 清理本次创建的恢复目标（撤销部分解包的数据卷和容器，重试不会被遗留卷阻挡），并按记录恢复原项目运行状态（原来已停止就保持停止），绝不自动启动不完整的目标，并保留非零退出码；恢复成功后再按提示启动原项目：
 
 ```sh
 (
   set -eu
   export AGENT_WIDGET_PORT=3001
-  ORIG_RUNNING="$(docker inspect -f '{{.State.Running}}' "$(docker compose -p agent-widget ps -q agent-widget)" 2>/dev/null || echo false)"
-  ORIG_IMAGE="$(docker inspect -f '{{.Image}}' "$(docker compose -p agent-widget ps -q agent-widget)" 2>/dev/null || echo unknown)"
+  ORIG_RUNNING="$(docker inspect -f '{{.State.Running}}' "$(docker compose -p agent-widget ps -aq agent-widget)" 2>/dev/null || echo false)"
+  ORIG_IMAGE="$(docker inspect -f '{{.Image}}' "$(docker compose -p agent-widget ps -aq agent-widget)" 2>/dev/null || echo unknown)"
   echo "原项目状态：running=$ORIG_RUNNING image=$ORIG_IMAGE"
+  TARGET_CREATED=false
+  cleanup_target() {
+    if [ "$TARGET_CREATED" = "true" ]; then
+      docker compose -p agent-widget-restored down -v > /dev/null
+    fi
+  }
   restore_orig() {
     if [ "$ORIG_RUNNING" = "true" ]; then
       docker compose -p agent-widget start > /dev/null
     fi
   }
+  trap 'rc=$?; if [ "$rc" -ne 0 ]; then cleanup_target || echo "清理恢复目标失败，请手动检查" >&2; restore_orig || echo "恢复原项目运行状态失败，请手动检查" >&2; fi; exit "$rc"' EXIT
   BACKUP_FILE="${AGENT_WIDGET_BACKUP_DIR:-/tmp/agent-widget-backups}/agent-widget-data.tar.gz"
   test -f "$BACKUP_FILE" || { echo "备份不存在" >&2; exit 1; }
   tar tzf "$BACKUP_FILE" > /dev/null
@@ -138,7 +150,7 @@ docker inspect "$(docker compose -p agent-widget ps -q agent-widget)" --format '
   test -z "$(docker compose -p agent-widget-restored ps -aq)" || { echo "目标项目已有容器，拒绝恢复" >&2; exit 1; }
   test -z "$(docker volume ls --format '{{.Name}}' | grep -x 'agent-widget-restored_agent-widget-data')" || { echo "目标项目已有遗留数据卷（空或非空都视为遗留），请先手工清理后再恢复" >&2; exit 1; }
   docker compose -p agent-widget stop
-  trap 'rc=$?; [ "$rc" -ne 0 ] && [ "$ORIG_RUNNING" = "true" ] && restore_orig; true' EXIT
+  TARGET_CREATED=true
   docker compose -p agent-widget-restored create
   VOLUME="$(docker inspect "$(docker compose -p agent-widget-restored ps -aq agent-widget)" --format '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Name}}{{end}}{{end}}')"
   test -n "$VOLUME" || { echo "未找到数据卷" >&2; exit 1; }
@@ -151,21 +163,12 @@ docker inspect "$(docker compose -p agent-widget ps -q agent-widget)" --format '
     tar xzf /backup/agent-widget-data.tar.gz -C /data
     chown -R 1000:1000 /data
   '
-)
-```
-
-上一块成功后才执行启动。启动用 `&&` 链在恢复块上：恢复块失败（非零退出）时目标不会被启动，保持未启动状态。实际挂载卷应为 `agent-widget-restored_agent-widget-data`（项目名加固定逻辑卷名）：
-
-```sh
-(
-  set -eu
-  export AGENT_WIDGET_PORT=3001
   docker compose -p agent-widget-restored up -d
   docker inspect "$(docker compose -p agent-widget-restored ps -q agent-widget)" --format '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Name}}{{end}}{{end}}'
 )
 ```
 
-核对作品版本和槽位设置（端口 3001）。恢复成功后原项目保持停止状态；确认恢复项目正常后，再用 `docker compose -p agent-widget start` 启动原项目，两个项目使用各自独立的卷，互不影响。
+实际挂载卷应为 `agent-widget-restored_agent-widget-data`（项目名加固定逻辑卷名）。恢复成功后原项目保持停止状态；确认恢复项目正常后，再用 `docker compose -p agent-widget start` 启动原项目，两个项目使用各自独立的卷，互不影响。重试失败过的恢复时，上一次失败已由 trap 清理本次创建的目标，直接重新整块执行即可。若 trap 报告清理或恢复原项目失败，按提示手动检查。
 
 ## 升级
 
@@ -213,25 +216,35 @@ git pull
 )
 ```
 
-再次备份恢复项目（备份文件名区分项目，同样是先写 `.new` 校验后发布）：
+再次备份恢复项目（备份文件名区分项目，同样记录运行状态，trap 在 stop 之前安装并按原状态恢复；先写 `.new` 在容器内扫描凭证并校验后才发布）：
 
 ```sh
 (
   set -eu
   export AGENT_WIDGET_PORT=3001
-  VOLUME="$(docker inspect "$(docker compose -p agent-widget-restored ps -q agent-widget)" --format '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Name}}{{end}}{{end}}')"
+  ORIG_RUNNING="$(docker inspect -f '{{.State.Running}}' "$(docker compose -p agent-widget-restored ps -aq agent-widget)" 2>/dev/null || echo false)"
+  echo "恢复项目状态：running=$ORIG_RUNNING"
+  restore_original() {
+    if [ "$ORIG_RUNNING" = "true" ]; then
+      docker compose -p agent-widget-restored start > /dev/null
+    fi
+  }
+  VOLUME="$(docker inspect "$(docker compose -p agent-widget-restored ps -aq agent-widget)" --format '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Name}}{{end}}{{end}}')"
   test -n "$VOLUME" || { echo "未找到数据卷" >&2; exit 1; }
   mkdir -p "${AGENT_WIDGET_BACKUP_DIR:-/tmp/agent-widget-backups}"
   STAGING="${AGENT_WIDGET_BACKUP_DIR:-/tmp/agent-widget-backups}/agent-widget-data-restored.tar.gz.new"
+  trap 'rc=$?; restore_original || { echo "恢复恢复项目运行状态失败，请手动检查" >&2; [ "$rc" -eq 0 ] && rc=1; }; exit "$rc"' EXIT
   docker compose -p agent-widget-restored stop
-  trap 'docker compose -p agent-widget-restored start' EXIT
-  docker run --rm -v "$VOLUME":/data:ro -v "${AGENT_WIDGET_BACKUP_DIR:-/tmp/agent-widget-backups}":/backup alpine \
-      tar czf /backup/agent-widget-data-restored.tar.gz.new -C /data .
-  docker run --rm -v "${AGENT_WIDGET_BACKUP_DIR:-/tmp/agent-widget-backups}":/backup:ro alpine \
-      tar tzf /backup/agent-widget-data-restored.tar.gz.new > /dev/null
-  mv -f "${AGENT_WIDGET_BACKUP_DIR:-/tmp/agent-widget-backups}/agent-widget-data-restored.tar.gz.new" "${AGENT_WIDGET_BACKUP_DIR:-/tmp/agent-widget-backups}/agent-widget-data-restored.tar.gz"
+  docker run --rm -v "$VOLUME":/data:ro -v "${AGENT_WIDGET_BACKUP_DIR:-/tmp/agent-widget-backups}":/backup alpine sh -c '
+    tar czf /backup/agent-widget-data-restored.tar.gz.new -C /data .
+    if tar tzf /backup/agent-widget-data-restored.tar.gz.new | grep -q -E "(^|/)\.env\.local$"; then
+      echo "备份包含凭证文件，拒绝发布" >&2
+      exit 1
+    fi
+    tar tzf /backup/agent-widget-data-restored.tar.gz.new > /dev/null
+  '
+  mv -f "$STAGING" "${AGENT_WIDGET_BACKUP_DIR:-/tmp/agent-widget-backups}/agent-widget-data-restored.tar.gz"
 )
-
 ```
 
 备份目录默认为 `/tmp/agent-widget-backups`（在仓库和用户目录之外，`/tmp` 重启后会被系统清理，长期归档请自行复制到其他存储）；可用 `AGENT_WIDGET_BACKUP_DIR` 覆盖。

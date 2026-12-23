@@ -2,184 +2,226 @@ import test from "node:test"
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 
-const composePath = new URL("../compose.yaml", import.meta.url)
-const composeText = readFileSync(composePath, "utf8")
-const docsPath = new URL("../docs/docker-compose.md", import.meta.url)
-const docsText = readFileSync(docsPath, "utf8")
+const composeText = readFileSync(new URL("../compose.yaml", import.meta.url), "utf8")
+const docsText = readFileSync(new URL("../docs/docker-compose.md", import.meta.url), "utf8")
 
-const serviceVolumeLine = composeText
-  .split("\n")
-  .find((line) => line.trim().startsWith("- ") && line.trim().endsWith(":/data"))
+const EXPECTED_COMPOSE = [
+  "services:",
+  "  agent-widget:",
+  "    build: .",
+  "    restart: unless-stopped",
+  "    ports:",
+  '      - "${AGENT_WIDGET_BIND:-127.0.0.1}:${AGENT_WIDGET_PORT:-3000}:3000"',
+  "    env_file:",
+  "      - .env.local",
+  "    environment:",
+  "      HOST: 0.0.0.0",
+  "      PORT: 3000",
+  "      DATA_DIR: /data",
+  "    volumes:",
+  "      - agent-widget-data:/data",
+  "",
+  "volumes:",
+  "  agent-widget-data:"
+].join("\n")
 
-test("the service mounts one fixed project-scoped data volume", () => {
-  assert.ok(serviceVolumeLine, "service must mount a volume at /data")
-  assert.equal(
-    serviceVolumeLine.trim(),
-    "- agent-widget-data:/data",
-    "the /data mount must use the fixed logical key agent-widget-data without interpolation"
-  )
+const EXPECTED_BACKUP = [
+  "(",
+  "  set -eu",
+  '  VOLUME="$(docker inspect "$(docker compose -p agent-widget ps -aq agent-widget)" --format \'{{range .Mounts}}{{if eq .Destination "/data"}}{{.Name}}{{end}}{{end}}\')"',
+  '  test -n "$VOLUME" || { echo "\u672a\u627e\u5230\u6570\u636e\u5377" >&2; exit 1; }',
+  '  echo "\u6570\u636e\u5377\uff1a$VOLUME"',
+  '  ORIG_RUNNING="$(docker inspect -f \'{{.State.Running}}\' "$(docker compose -p agent-widget ps -aq agent-widget)" 2>/dev/null || echo false)"',
+  '  echo "\u539f\u9879\u76ee\u72b6\u6001\uff1arunning=$ORIG_RUNNING"',
+  "  restore_orig() {",
+  '    if [ "$ORIG_RUNNING" = "true" ]; then',
+  "      docker compose -p agent-widget start > /dev/null",
+  "    fi",
+  "  }",
+  '  mkdir -p "${AGENT_WIDGET_BACKUP_DIR:-/tmp/agent-widget-backups}"',
+  '  STAGING="${AGENT_WIDGET_BACKUP_DIR:-/tmp/agent-widget-backups}/agent-widget-data.tar.gz.new"',
+  '  trap \'rc=$?; restore_orig || { echo "\u6062\u590d\u539f\u9879\u76ee\u8fd0\u884c\u72b6\u6001\u5931\u8d25\uff0c\u8bf7\u624b\u52a8\u68c0\u67e5" >&2; [ "$rc" -eq 0 ] && rc=1; }; exit "$rc"\' EXIT',
+  "  docker compose -p agent-widget stop",
+  '  docker run --rm -v "$VOLUME":/data:ro -v "${AGENT_WIDGET_BACKUP_DIR:-/tmp/agent-widget-backups}":/backup alpine sh -c \'',
+  "    tar czf /backup/agent-widget-data.tar.gz.new -C /data .",
+  '    if tar tzf /backup/agent-widget-data.tar.gz.new | grep -q -E "(^|/)\\.env\\.local$"; then',
+  '      echo "\u5907\u4efd\u5305\u542b\u51ed\u8bc1\u6587\u4ef6\uff0c\u62d2\u7edd\u53d1\u5e03" >&2',
+  "      exit 1",
+  "    fi",
+  "    tar tzf /backup/agent-widget-data.tar.gz.new > /dev/null",
+  "  '",
+  '  mv -f "$STAGING" "${AGENT_WIDGET_BACKUP_DIR:-/tmp/agent-widget-backups}/agent-widget-data.tar.gz"',
+  ")"
+].join("\n")
+
+const EXPECTED_RESTORE = [
+  "(",
+  "  set -eu",
+  "  export AGENT_WIDGET_PORT=3001",
+  '  ORIG_RUNNING="$(docker inspect -f \'{{.State.Running}}\' "$(docker compose -p agent-widget ps -aq agent-widget)" 2>/dev/null || echo false)"',
+  '  ORIG_IMAGE="$(docker inspect -f \'{{.Image}}\' "$(docker compose -p agent-widget ps -aq agent-widget)" 2>/dev/null || echo unknown)"',
+  '  echo "\u539f\u9879\u76ee\u72b6\u6001\uff1arunning=$ORIG_RUNNING image=$ORIG_IMAGE"',
+  "  TARGET_CREATED=false",
+  "  cleanup_target() {",
+  '    if [ "$TARGET_CREATED" = "true" ]; then',
+  "      docker compose -p agent-widget-restored down -v > /dev/null",
+  "    fi",
+  "  }",
+  "  restore_orig() {",
+  '    if [ "$ORIG_RUNNING" = "true" ]; then',
+  "      docker compose -p agent-widget start > /dev/null",
+  "    fi",
+  "  }",
+  '  trap \'rc=$?; if [ "$rc" -ne 0 ]; then cleanup_target || echo "\u6e05\u7406\u6062\u590d\u76ee\u6807\u5931\u8d25\uff0c\u8bf7\u624b\u52a8\u68c0\u67e5" >&2; restore_orig || echo "\u6062\u590d\u539f\u9879\u76ee\u8fd0\u884c\u72b6\u6001\u5931\u8d25\uff0c\u8bf7\u624b\u52a8\u68c0\u67e5" >&2; fi; exit "$rc"\' EXIT',
+  '  BACKUP_FILE="${AGENT_WIDGET_BACKUP_DIR:-/tmp/agent-widget-backups}/agent-widget-data.tar.gz"',
+  '  test -f "$BACKUP_FILE" || { echo "\u5907\u4efd\u4e0d\u5b58\u5728" >&2; exit 1; }',
+  '  tar tzf "$BACKUP_FILE" > /dev/null',
+  "  if tar tzf \"$BACKUP_FILE\" | grep -q -E '(^|/)\\.env\\.local$'; then",
+  '    echo "\u5907\u4efd\u5305\u542b\u51ed\u8bc1\u6587\u4ef6\uff0c\u62d2\u7edd\u6062\u590d" >&2',
+  "    exit 1",
+  "  fi",
+  '  test -z "$(docker compose -p agent-widget-restored ps -aq)" || { echo "\u76ee\u6807\u9879\u76ee\u5df2\u6709\u5bb9\u5668\uff0c\u62d2\u7edd\u6062\u590d" >&2; exit 1; }',
+  "  test -z \"$(docker volume ls --format '{{.Name}}' | grep -x 'agent-widget-restored_agent-widget-data')\" || { echo \"\u76ee\u6807\u9879\u76ee\u5df2\u6709\u9057\u7559\u6570\u636e\u5377\uff08\u7a7a\u6216\u975e\u7a7a\u90fd\u89c6\u4e3a\u9057\u7559\uff09\uff0c\u8bf7\u5148\u624b\u5de5\u6e05\u7406\u540e\u518d\u6062\u590d\" >&2; exit 1; }",
+  "  docker compose -p agent-widget stop",
+  "  TARGET_CREATED=true",
+  "  docker compose -p agent-widget-restored create",
+  '  VOLUME="$(docker inspect "$(docker compose -p agent-widget-restored ps -aq agent-widget)" --format \'{{range .Mounts}}{{if eq .Destination "/data"}}{{.Name}}{{end}}{{end}}\')"',
+  '  test -n "$VOLUME" || { echo "\u672a\u627e\u5230\u6570\u636e\u5377" >&2; exit 1; }',
+  '  echo "\u6062\u590d\u76ee\u6807\u5377\uff1a$VOLUME"',
+  '  docker run --rm -v "$VOLUME":/data -v "$BACKUP_FILE":/backup/agent-widget-data.tar.gz:ro alpine sh -c \'',
+  "    set -eu",
+  "    test -f /backup/agent-widget-data.tar.gz",
+  "    tar tzf /backup/agent-widget-data.tar.gz > /dev/null",
+  '    [ -z "$(ls -A /data)" ] || { echo "\u76ee\u6807\u5377\u975e\u7a7a\uff0c\u62d2\u7edd\u6062\u590d" >&2; exit 1; }',
+  "    tar xzf /backup/agent-widget-data.tar.gz -C /data",
+  "    chown -R 1000:1000 /data",
+  "  '",
+  "  docker compose -p agent-widget-restored up -d",
+  '  docker inspect "$(docker compose -p agent-widget-restored ps -q agent-widget)" --format \'{{range .Mounts}}{{if eq .Destination "/data"}}{{.Name}}{{end}}{{end}}\'',
+  ")"
+].join("\n")
+
+const EXPECTED_REBACKUP = [
+  "(",
+  "  set -eu",
+  "  export AGENT_WIDGET_PORT=3001",
+  '  ORIG_RUNNING="$(docker inspect -f \'{{.State.Running}}\' "$(docker compose -p agent-widget-restored ps -aq agent-widget)" 2>/dev/null || echo false)"',
+  '  echo "\u6062\u590d\u9879\u76ee\u72b6\u6001\uff1arunning=$ORIG_RUNNING"',
+  "  restore_original() {",
+  '    if [ "$ORIG_RUNNING" = "true" ]; then',
+  "      docker compose -p agent-widget-restored start > /dev/null",
+  "    fi",
+  "  }",
+  '  VOLUME="$(docker inspect "$(docker compose -p agent-widget-restored ps -aq agent-widget)" --format \'{{range .Mounts}}{{if eq .Destination "/data"}}{{.Name}}{{end}}{{end}}\')"',
+  '  test -n "$VOLUME" || { echo "\u672a\u627e\u5230\u6570\u636e\u5377" >&2; exit 1; }',
+  '  mkdir -p "${AGENT_WIDGET_BACKUP_DIR:-/tmp/agent-widget-backups}"',
+  '  STAGING="${AGENT_WIDGET_BACKUP_DIR:-/tmp/agent-widget-backups}/agent-widget-data-restored.tar.gz.new"',
+  '  trap \'rc=$?; restore_original || { echo "\u6062\u590d\u6062\u590d\u9879\u76ee\u8fd0\u884c\u72b6\u6001\u5931\u8d25\uff0c\u8bf7\u624b\u52a8\u68c0\u67e5" >&2; [ "$rc" -eq 0 ] && rc=1; }; exit "$rc"\' EXIT',
+  "  docker compose -p agent-widget-restored stop",
+  '  docker run --rm -v "$VOLUME":/data:ro -v "${AGENT_WIDGET_BACKUP_DIR:-/tmp/agent-widget-backups}":/backup alpine sh -c \'',
+  "    tar czf /backup/agent-widget-data-restored.tar.gz.new -C /data .",
+  '    if tar tzf /backup/agent-widget-data-restored.tar.gz.new | grep -q -E "(^|/)\\.env\\.local$"; then',
+  '      echo "\u5907\u4efd\u5305\u542b\u51ed\u8bc1\u6587\u4ef6\uff0c\u62d2\u7edd\u53d1\u5e03" >&2',
+  "      exit 1",
+  "    fi",
+  "    tar tzf /backup/agent-widget-data-restored.tar.gz.new > /dev/null",
+  "  '",
+  '  mv -f "$STAGING" "${AGENT_WIDGET_BACKUP_DIR:-/tmp/agent-widget-backups}/agent-widget-data-restored.tar.gz"',
+  ")"
+].join("\n")
+
+test("compose.yaml is the fixed project-scoped data volume definition", () => {
+  assert.equal(composeText, EXPECTED_COMPOSE + "\n")
 })
 
-test("compose.yaml has no dynamic volume keys or global volume names", () => {
-  assert.doesNotMatch(
-    composeText,
-    /AGENT_WIDGET_DATA_VOLUME|AGENT_WIDGET_VOLUME_NAME/,
-    "volume selection must not depend on environment interpolation"
-  )
-  assert.doesNotMatch(
-    composeText,
-    /^\s+name:.*$/m,
-    "volumes must stay project-scoped instead of fixing a global name"
-  )
-  assert.doesNotMatch(composeText, /^\s+external:/m, "volumes must not be declared external")
-})
-
-test("only the fixed data volume is declared", () => {
-  const volumesIndex = composeText.split("\n").findIndex((line) => line === "volumes:")
-  assert.ok(volumesIndex !== -1, "compose.yaml must declare its data volume")
-  const declared = []
-  for (const line of composeText.split("\n").slice(volumesIndex + 1)) {
-    if (line.trim() === "") continue
-    const match = /^ {2}([A-Za-z][A-Za-z0-9_-]*):$/.exec(line)
-    if (!match) break
-    declared.push(match[1])
+test("docs and compose do not contain dynamic volume keys, global names, or override files", () => {
+  for (const forbidden of [
+    "AGENT_WIDGET_DATA_VOLUME",
+    "AGENT_WIDGET_VOLUME_NAME",
+    "compose.restore.yaml",
+    "RESTORE_DIR",
+    "external: true",
+    "!override"
+  ]) {
+    assert.equal(docsText.includes(forbidden), false, `docs must not contain ${forbidden}`)
   }
-  assert.deepEqual(declared, ["agent-widget-data"], "exactly one data volume must be declared")
+  for (const forbidden of ["AGENT_WIDGET_DATA_VOLUME", "AGENT_WIDGET_VOLUME_NAME", "external:"]) {
+    assert.equal(composeText.includes(forbidden), false, `compose must not contain ${forbidden}`)
+  }
 })
 
-test("restore docs use an independent project instead of dynamic keys or override files", () => {
-  assert.doesNotMatch(
-    docsText,
-    /AGENT_WIDGET_DATA_VOLUME|AGENT_WIDGET_VOLUME_NAME|compose\.restore\.yaml/,
-    "restore guidance must switch by project name, not dynamic keys or override files"
-  )
-  assert.match(docsText, /docker compose -p .*create/, "restore must create its own project")
-})
-
-function backupFence() {
-  const fences = docsText
-    .split("```sh")
-    .slice(1)
-    .map((fence) => fence.split("```")[0])
-  return fences.find((fence) => fence.includes("tar czf /backup/agent-widget-data.tar.gz"))
-}
-
-function restoreFence() {
-  const fences = docsText
-    .split("```sh")
-    .slice(1)
-    .map((fence) => fence.split("```")[0])
-  return fences.find((fence) => fence.includes("agent-widget-restored create"))
-}
-
-test("backup installs the restart trap before stopping the service", () => {
-  const fence = backupFence()
-  assert.ok(fence, "backup block must exist")
-  const trapIndex = fence.indexOf("trap ")
-  const stopIndex = fence.indexOf(" stop")
-  assert.ok(trapIndex !== -1, "restart trap must be installed")
-  assert.ok(stopIndex !== -1, "backup must stop the service")
-  assert.ok(trapIndex < stopIndex, "trap must be installed before stop so failures still restart")
-})
-
-test("backup stages to a temp file, scans credentials, and only then publishes", () => {
-  const fence = backupFence()
-  assert.ok(fence.includes(".tar.gz.new"), "backup must write to a staging file")
-  assert.ok(fence.includes("tar tzf"), "staging file must be verified")
-  assert.match(
-    fence,
-    /grep -q -E .*env.*local/,
-    "backup must scan the listing for credential files"
-  )
-  assert.match(fence, /凭证文件，拒绝发布/, "credential findings must refuse publication")
-  assert.ok(fence.includes("mv -f"), "publish must move the verified staging file")
-  const scanIndex = fence.indexOf("grep -q -E")
-  const publishIndex = fence.indexOf("mv -f")
+test("backup block records original running state and installs trap before stop", () => {
+  assert.ok(docsText.includes(EXPECTED_BACKUP), "docs must contain the exact guarded backup block")
   assert.ok(
-    scanIndex !== -1 && publishIndex !== -1 && scanIndex < publishIndex,
-    "credential scan must run before publish"
+    EXPECTED_BACKUP.indexOf("ORIG_RUNNING=") !== -1 &&
+      EXPECTED_BACKUP.indexOf("ORIG_RUNNING=") < EXPECTED_BACKUP.indexOf("trap ") &&
+      EXPECTED_BACKUP.indexOf("trap ") <
+        EXPECTED_BACKUP.indexOf("docker compose -p agent-widget stop"),
+    "backup must record running state, install trap, then stop"
   )
+  assert.ok(EXPECTED_BACKUP.includes("agent-widget-data.tar.gz.new"))
+  assert.ok(EXPECTED_BACKUP.includes("grep -q -E"))
+  assert.ok(EXPECTED_BACKUP.includes('if [ "$ORIG_RUNNING" = "true" ]'))
 })
 
-test("backup scan and verify run inside the backup container, not on the host", () => {
-  const fence = backupFence()
-  assert.doesNotMatch(
-    fence,
-    /^ {2}tar tzf \/backup\//m,
-    "the host has no /backup directory: scan and verify must run inside the alpine container"
-  )
-  assert.ok(fence.includes("sh -c"), "scan and verify must be bundled into the container shell")
-})
-
-test("backup block is a controlled subshell that restarts the service on failure", () => {
-  const fence = backupFence()
+test("restore block pre-checks and rolls back target while restoring original state", () => {
+  assert.ok(docsText.includes(EXPECTED_RESTORE), "docs must contain the exact atomic restore block")
+  assert.ok(EXPECTED_RESTORE.includes("ORIG_RUNNING="))
+  assert.ok(EXPECTED_RESTORE.includes("ORIG_IMAGE="))
+  assert.ok(EXPECTED_RESTORE.includes("State.Running"))
+  assert.ok(EXPECTED_RESTORE.includes("cleanup_target"))
+  assert.ok(EXPECTED_RESTORE.includes("docker compose -p agent-widget-restored down -v"))
+  assert.ok(EXPECTED_RESTORE.includes("TARGET_CREATED=false"))
+  assert.ok(EXPECTED_RESTORE.includes("TARGET_CREATED=true"))
+  assert.ok(EXPECTED_RESTORE.includes("ps -aq"))
+  assert.ok(EXPECTED_RESTORE.includes("docker volume ls"))
+  assert.ok(EXPECTED_RESTORE.includes("遗留"))
+  assert.ok(EXPECTED_RESTORE.includes("grep -q -E"))
+  assert.ok(EXPECTED_RESTORE.includes("agent-widget stop"))
+  assert.ok(EXPECTED_RESTORE.includes("trap "))
   assert.ok(
-    fence.trim().startsWith("( set -eu") || fence.includes("set -eu"),
-    "backup must run under set -eu"
+    EXPECTED_RESTORE.indexOf("trap ") <
+      EXPECTED_RESTORE.indexOf("docker compose -p agent-widget stop")
   )
-  assert.ok(fence.includes("trap"), "service restart must be hooked into EXIT")
-})
-
-test("restore records pre-checks before touching the original project", () => {
-  const fence = restoreFence()
-  assert.ok(fence, "restore block must exist")
-  assert.ok(fence.includes("ps -aq"), "restore must check the target project has no containers")
-  assert.match(
-    fence,
-    /docker volume ls/,
-    "restore must check the target project has no leftover volumes"
-  )
-  assert.match(
-    fence,
-    /grep -q -E .*env.*local/,
-    "restore must scan the backup listing for credential files"
-  )
-  assert.match(fence, /凭证文件，拒绝恢复/, "credential findings must refuse restore")
-  assert.match(fence, /State\.Running/, "restore must record the original running state")
-  assert.match(fence, /restore_orig/, "restore must restore the original state on failure")
-  const upIndex = fence.indexOf("up -d")
-  assert.equal(upIndex, -1, "restore block must not start the target project itself")
-})
-
-test("restore refuses leftover target volumes whether empty or not", () => {
-  const fence = restoreFence()
-  assert.match(fence, /遗留/, "leftover volume refusal must be explicit")
-  assert.match(fence, /docker volume ls/, "volume existence must be checked via docker volume ls")
-})
-
-test("restore chains the target start with && so failures never start it", () => {
-  const fence = restoreFence()
-  assert.doesNotMatch(
-    fence,
-    /^AGENT_WIDGET_PORT=3001 docker compose -p agent-widget-restored up -d$/m,
-    "a bare up after the restore block would run even when the restore failed"
-  )
-  assert.match(
-    docsText,
-    /export AGENT_WIDGET_PORT=3001\n {2}docker compose -p agent-widget-restored up -d/,
-    "target start must be chained with && onto the guarded restore block"
-  )
-})
-
-test("upgrade pulls first, builds separately, and only then switches the container", () => {
-  const fences = docsText
-    .split("```sh")
-    .slice(1)
-    .map((fence) => fence.split("```")[0])
-  const pullIdx = fences.findIndex((fence) => fence.includes("git pull"))
-  const buildIdx = fences.findIndex((fence) => fence.includes("compose -p agent-widget build"))
-  const upIdx = fences.findLastIndex((fence) => fence.includes("compose -p agent-widget up -d\n"))
-  assert.ok(pullIdx !== -1, "upgrade must start with git pull")
-  assert.ok(buildIdx !== -1, "upgrade must build in its own guarded block")
-  assert.ok(upIdx !== -1, "upgrade must switch with its own guarded block")
+  assert.ok(EXPECTED_RESTORE.includes("agent-widget-restored up -d"))
   assert.ok(
-    pullIdx < buildIdx && buildIdx < upIdx,
-    "pull must precede build, which must precede up"
+    EXPECTED_RESTORE.indexOf("tar xzf") < EXPECTED_RESTORE.indexOf("agent-widget-restored up -d")
+  )
+})
+
+test("re-backup of restored project records state and installs trap before stop", () => {
+  assert.ok(
+    docsText.includes(EXPECTED_REBACKUP),
+    "docs must contain the exact guarded re-backup block"
+  )
+  assert.ok(EXPECTED_REBACKUP.includes("ORIG_RUNNING="))
+  assert.ok(EXPECTED_REBACKUP.includes('if [ "$ORIG_RUNNING" = "true" ]'))
+  assert.ok(EXPECTED_REBACKUP.includes("agent-widget-data-restored.tar.gz.new"))
+  assert.ok(EXPECTED_REBACKUP.includes("trap "))
+  assert.ok(EXPECTED_REBACKUP.includes("grep -q -E"))
+  assert.ok(
+    EXPECTED_REBACKUP.indexOf("trap ") <
+      EXPECTED_REBACKUP.indexOf("docker compose -p agent-widget-restored stop"),
+    "re-backup trap must be installed before stop"
+  )
+})
+
+test("upgrade blocks remain separate pull, build, and up steps", () => {
+  assert.ok(docsText.includes("```sh\ngit pull\n```"))
+  assert.ok(
+    docsText.includes("```sh\n(\n  set -eu\n  docker compose -p agent-widget build\n)\n```")
   )
   assert.ok(
-    !fences
-      .slice(pullIdx)
-      .some((fence) => fence.includes("build") && fence.includes("up -d --build")),
-    "build and up must not be combined into one upgrade block"
+    docsText.includes("```sh\n(\n  set -eu\n  docker compose -p agent-widget up -d\n)\n```")
+  )
+  assert.ok(
+    docsText.includes(
+      "```sh\n(\n  set -eu\n  export AGENT_WIDGET_PORT=3001\n  docker compose -p agent-widget-restored build\n)\n```"
+    )
+  )
+  assert.ok(
+    docsText.includes(
+      "```sh\n(\n  set -eu\n  export AGENT_WIDGET_PORT=3001\n  docker compose -p agent-widget-restored up -d\n)\n```"
+    )
   )
 })
