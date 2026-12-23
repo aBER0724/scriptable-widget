@@ -55,7 +55,7 @@ export const TEXT = {
   model: readWeb("model.js"),
   api: readWeb("api.js")
 }
-const ALL_FAMILIES = ["small", "medium", "large"]
+const ALL_FAMILIES = ["small", "medium", "large", "extraLarge"]
 export const IMAGE = "iVBORw0KGgo="
 export const flush = () => new Promise((resolve) => setImmediate(resolve))
 export function deferred() {
@@ -69,8 +69,9 @@ export function deferred() {
 export function makeWidget(id, options = {}) {
   const views = {}
   for (const family of options.views ?? ALL_FAMILIES) {
-    const width = family === "small" ? 160 : 344,
-      height = family === "large" ? 360 : 160
+    const width =
+      family === "small" ? 160 : family === "extraLarge" ? 712 : family === "large" ? 344 : 344
+    const height = family === "large" || family === "extraLarge" ? 360 : 160
     views[family] =
       `<svg viewBox="0 0 ${width} ${height}" data-widget="${id}" data-family="${family}"></svg>`
   }

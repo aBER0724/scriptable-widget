@@ -201,6 +201,11 @@ test("putSlot validates widget/version, family views, params, ids, and revisions
     422,
     "UNSUPPORTED_FAMILY"
   )
+  await rejectsStore(
+    store.putSlot("slot-a", { ...base, family: "extraLarge" }),
+    422,
+    "UNSUPPORTED_FAMILY"
+  )
   await rejectsStore(store.putSlot("slot-a", { ...base, family: "huge" }), 422, "INVALID_FAMILY")
   await rejectsStore(
     store.putSlot("slot-a", { ...base, params: { unknown: "x" } }),
@@ -226,6 +231,44 @@ test("putSlot validates widget/version, family views, params, ids, and revisions
   await rejectsStore(store.putSlot("slot-a", { ...base, version: 0 }), 422, "INVALID_SLOT")
   await rejectsStore(store.putSlot("slot-a", { ...base, family: undefined }), 422, "INVALID_FAMILY")
   assert.deepEqual(await store.listSlots(), [])
+
+  const extraLargeOnly = makeWidget("wide-only", {
+    views: {
+      extraLarge: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 712 360"></svg>'
+    },
+    defaults: { label: "hi", note: "x" }
+  })
+  await store.putWidget(extraLargeOnly)
+  const wideSlot = await store.putSlot("slot-wide", {
+    widgetId: "wide-only",
+    version: 1,
+    family: "extraLarge",
+    params: { label: "wide" },
+    expectedRevision: 0
+  })
+  assert.equal(wideSlot.family, "extraLarge")
+  const wideSnapshot = await store.getSnapshot("slot-wide", "extraLarge")
+  assert.equal(wideSnapshot.family, "extraLarge")
+  await rejectsStore(
+    store.putSlot("slot-wide", {
+      ...base,
+      widgetId: "wide-only",
+      family: "extraLarge",
+      expectedRevision: 0
+    }),
+    409,
+    "REVISION_CONFLICT"
+  )
+  await rejectsStore(
+    store.putSlot("slot-wide", {
+      ...base,
+      widgetId: "wide-only",
+      family: "medium",
+      expectedRevision: 1
+    }),
+    422,
+    "UNSUPPORTED_FAMILY"
+  )
 })
 
 test("snapshot uses slot widget version and params, enforces family match", async (t) => {
@@ -279,7 +322,7 @@ test("snapshot uses slot widget version and params, enforces family match", asyn
 
   await rejectsStore(store.getSnapshot("slot-1", "medium"), 409, "FAMILY_MISMATCH")
   await rejectsStore(store.getSnapshot("slot-1", undefined), 422, "INVALID_FAMILY")
-  await rejectsStore(store.getSnapshot("slot-1", "extraLarge"), 422, "INVALID_FAMILY")
+  await rejectsStore(store.getSnapshot("slot-1", "tiny"), 422, "INVALID_FAMILY")
   await rejectsStore(store.getSnapshot("missing-slot", "medium"), 404, "SLOT_NOT_FOUND")
   await rejectsStore(store.getSnapshot("bad id!", "medium"), 422, "INVALID_SLOT")
 })

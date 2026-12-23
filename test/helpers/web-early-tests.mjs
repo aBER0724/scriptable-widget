@@ -81,6 +81,13 @@ test("stylesheet keeps responsive, focus, motion and theme safeguards", () => {
   assert.match(TEXT.css, /\.canvas-wrap\.family-large/)
 })
 test("widget parsing validates the v1 package and never executes SVG", () => {
+  const fourViews = makeWidget("card-1", { views: ["small", "medium", "large", "extraLarge"] })
+  assert.deepEqual(Object.keys(parseWidget(fourViews).views).sort(), [
+    "extraLarge",
+    "large",
+    "medium",
+    "small"
+  ])
   const valid = makeWidget("card-1", { views: ["small", "large"] })
   const parsed = parseWidget({ ...valid, extra: "ignored" })
   assert.deepEqual(Object.keys(parsed), ["protocol", "id", "name", "views", "defaults"])
