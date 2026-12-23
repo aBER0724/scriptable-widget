@@ -5,6 +5,7 @@ import net from "node:net"
 import fs from "node:fs"
 import path from "node:path"
 import { randomBytes } from "node:crypto"
+import { pathToFileURL } from "node:url"
 import { startServer } from "../server/index.mjs"
 
 const root = path.resolve(import.meta.dirname, "..")
@@ -407,8 +408,8 @@ function closeHttpServer(httpServer) {
   })
 }
 
-async function fetchServerState(baseUrl) {
-  const headers = { Accept: "application/json", Authorization: `Bearer ${tokens.admin}` }
+async function fetchServerState(baseUrl, adminToken = tokens.admin) {
+  const headers = { Accept: "application/json", Authorization: `Bearer ${adminToken}` }
   const [widgetsRes, slotsRes] = await Promise.all([
     fetch(`${baseUrl}/api/v1/widgets`, { headers, cache: "no-store" }),
     fetch(`${baseUrl}/api/v1/slots`, { headers, cache: "no-store" })
@@ -434,6 +435,8 @@ function stripDataUrl(src) {
   assert.match(src, /^data:image\/png;base64,/, "workbench preview must be a base64 PNG")
   return src.slice("data:image/png;base64,".length)
 }
+
+export { fetchServerState }
 
 async function main() {
   fs.rmSync(screensDir, { recursive: true, force: true })
@@ -838,12 +841,18 @@ async function main() {
   }
 }
 
-main()
-  .then(() => {
-    console.log(`smoke: screenshots in ${screensDir}`)
-    console.log("smoke: browser walkthrough passed")
-  })
-  .catch((error) => {
-    console.error("smoke: failed", error instanceof Error ? error.stack : error)
-    process.exitCode = 1
-  })
+const isMain =
+  process.argv[1] !== undefined &&
+  pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url
+
+if (isMain) {
+  main()
+    .then(() => {
+      console.log(`smoke: screenshots in ${screensDir}`)
+      console.log("smoke: browser walkthrough passed")
+    })
+    .catch((error) => {
+      console.error("smoke: failed", error instanceof Error ? error.stack : error)
+      process.exitCode = 1
+    })
+}
